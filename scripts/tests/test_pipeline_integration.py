@@ -11,8 +11,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pseudonymize import (destroy_mapping, detect_stale_mapping, issue_tokens,
-                          pseudonymize_text, reidentify, save_mapping, scan_leak,
+from pseudonymize import (_write_json, destroy_artifacts, detect_stale_artifacts, issue_tokens,
+                          pseudonymize_text, reidentify, scan_leak,
                           scan_token_residue)
 
 ROSTER = {"students": [
@@ -58,10 +58,10 @@ def test_acceptance_criteria_end_to_end(tmp_path):
 
     # 기준 5: 매핑표 파기와 잔존 감지
     mpath = tmp_path / "매핑.json"
-    save_mapping(mapping, mpath)
-    assert detect_stale_mapping(tmp_path)
-    assert destroy_mapping(mpath) is True
-    assert detect_stale_mapping(tmp_path) == []
+    _write_json(mapping, mpath)
+    assert detect_stale_artifacts(tmp_path) == [mpath]
+    assert destroy_artifacts(tmp_path) == [mpath]
+    assert detect_stale_artifacts(tmp_path) == []
 
 
 def test_body_name_is_warning_not_blocker():

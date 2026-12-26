@@ -19,12 +19,14 @@ import secrets
 import sys
 import threading
 import webbrowser
+import zipfile
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
+from xml.etree import ElementTree
 
 import extract_sources
 import mask_images
@@ -47,9 +49,10 @@ ACTIVITY_MARKER_NAME = ".세특활동진행중.json"
 OUTPUT_DIR_NAME = "세특 결과"
 WORK_DIR_NAME = "작업파일"
 
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 SUPPORTED_SUFFIXES = {
-    ".xlsx", ".xls", ".hwpx", ".hwp", ".txt", ".html", ".htm",
-    ".docx", ".pdf", ".png", ".jpg", ".jpeg",
+    *pseudonymize.TABLE_SUFFIXES, *IMAGE_SUFFIXES,
+    ".xls", ".hwpx", ".hwp", ".txt", ".html", ".htm", ".docx", ".pdf",
 }
 SKIP_NAMES = {
     LOCAL_MANIFEST_NAME, SAFE_SUMMARY_NAME, PROFILE_DRAFT_NAME,
@@ -117,7 +120,6 @@ def infer_class_label(*texts: str, student_id: str | None = None) -> str | None:
 CAMERA_NAME_RE = re.compile(
     r"^(?:img|dsc[nf]?|pxl|mvimg|photo|scan|image|kakaotalk|screenshot|스크린샷|사진|스캔|캡처)(?![a-z가-힣])",
     re.IGNORECASE)
-IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 
 
 def _natural_key(path) -> list:
@@ -184,7 +186,7 @@ def _candidate_files(root: Path) -> list[Path]:
 
 
 def _unreadable_count(root: Path) -> int:
-    """준비실이 읽지 못하는 형식이라 목록에서 빠진 파일 수(.csv 등). 이름은 밝히지 않는다."""
+    """준비실이 읽지 못하는 형식이라 목록에서 빠진 파일 수(.ods 등). 이름은 밝히지 않는다."""
     return sum(1 for path in root.rglob("*") if path.is_file() and not _is_skipped(path, root)
                and path.suffix and path.suffix.lower() not in SUPPORTED_SUFFIXES)
 
@@ -295,10 +297,7 @@ def _table_sources(path: Path, root: Path, include_private: bool) -> list[dict]:
         students = result.get("students", [])
         if not students:
             continue
-        # 첫 학생 줄부터는 머리글이 아니다. 학생 글 속의 '평가' 같은 말로 역할을 정하지 않는다.
-        first = str(students[0].get("이름") or "").strip()
-        end = next((i for i, row in enumerate(rows[:8]) if first and first in [str(c or "").strip() for c in row]), 8)
-        headers = " ".join(str(c) for row in rows[:end] for c in row if c)
+        headers = " ".join(str(c) for row in _header_rows(rows, students) for c in row if c)
         haystack = f"{path.stem} {sheet_name} {headers}".replace(" ", "")
         roles = ["population"]
         if any(word in haystack for word in EVALUATION_WORDS):
@@ -308,7 +307,7 @@ def _table_sources(path: Path, root: Path, include_private: bool) -> list[dict]:
         class_label = _class_for_students(students, sheet_name, relative)
         source = {
             "source_id": _source_id("table-sheet", [relative], sheet_name, class_label or ""),
-            "kind": "table-sheet", "display_name": f"{relative} · {sheet_name}",
+            "kind": "table-sheet", "display_name": " · ".join(filter(None, (relative, sheet_name))),
             "relative_paths": [relative], "sheet": sheet_name,
             "class_label": class_label or "", "suggested_roles": roles,
             "student_count": len(students), "file_count": 1,
@@ -318,6 +317,26 @@ def _table_sources(path: Path, root: Path, include_private: bool) -> list[dict]:
             source["_students"] = students
         sources.append(source)
     return sources
+
+
+def _header_rows(rows: list, students: list[dict]) -> list:
+    """첫 학생 줄 앞까지의 머리글 줄. 학생 글이나 이름을 머리글로 읽지 않게 한다.
+
+    학번이나 이름 칸이 채워진 첫 줄부터 학생 줄이다. 전출생처럼 명단에서 빠진 학생의
+    줄도 여기에 들어간다. 머리글에 학번 열이 없으면 아는 학생이 나오는 줄에서 멈춘다.
+    """
+    id_idx, label_row = pseudonymize._find_label_row(rows[:25])
+    if id_idx is not None:
+        name_idx = next((j for j, cell in enumerate(rows[label_row])
+                         if pseudonymize._normalize_header(cell) in pseudonymize.NAME_HEADERS), id_idx)
+        end = next((i for i, row in enumerate(rows[label_row + 1:], start=label_row + 1)
+                    if pseudonymize._cell(row, id_idx) or pseudonymize._cell(row, name_idx)), len(rows))
+        return rows[max(0, end - 6):end]
+    known = {str(s.get("학번") or "") for s in students} | {
+        pseudonymize.base_name(s.get("이름") or "") for s in students}
+    end = next((i for i, row in enumerate(rows[:25])
+                if any(c and (str(c) in known or pseudonymize.base_name(str(c)) in known) for c in row)), 0)
+    return rows[max(0, end - 6):end]
 
 
 def _document_roles(path: Path) -> list[str]:
@@ -351,7 +370,7 @@ def scan_activity(activity_dir, include_private: bool = False) -> dict:
                                             student_id=identity["student_id"]) or ""
             individual_groups[(_safe_rel(path.parent, root), class_label)].append((path, identity))
             continue
-        if path.suffix.lower() == ".xlsx":
+        if pseudonymize.is_table(path):
             found = _table_sources(path, root, include_private)
             if found:
                 table_sources.extend(found)
@@ -458,24 +477,32 @@ def _merge_students(sources: list[dict]) -> tuple[dict[str, dict], list[str]]:
             origin = raw.get("출처") or source.get("display_name", "")
             student = {"학번": sid, "이름": str(raw.get("이름") or "").strip(),
                        "출처": origin, "출처들": [origin]}
-            if sid in merged and merged[sid].get("이름") and student["이름"] \
-                    and merged[sid]["이름"] != student["이름"]:
+            if sid not in merged:
+                merged[sid] = student
+                continue
+            if _names_differ(merged[sid]["이름"], student["이름"]):
                 codes.append("IDENTITY_CONFLICT")
                 continue
-            if sid in merged:
-                if origin not in merged[sid].setdefault("출처들", []):
-                    merged[sid]["출처들"].append(origin)
-                if not merged[sid].get("이름") and student["이름"]:
-                    merged[sid]["이름"] = student["이름"]
-            else:
-                merged[sid] = student
+            if origin not in merged[sid]["출처들"]:
+                merged[sid]["출처들"].append(origin)
+            merged[sid]["이름"] = merged[sid]["이름"] or student["이름"]
     return merged, codes
 
 
-def _atomic_json(path: Path, value: dict) -> None:
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temp.replace(path)
+def _names_differ(left: str, right: str) -> bool:
+    """두 이름이 다른 사람인지. '박 서준'과 '박서준'은 같은 이름이다. 빈 이름은 견주지 않는다."""
+    return bool(left and right and pseudonymize.base_name(left) != pseudonymize.base_name(right))
+
+
+def _resolve_class_numbers(sources: list[dict], class_label: str, population: dict) -> None:
+    """'3_이름.hwpx'처럼 출석번호로 저장한 파일을 그 반의 학번(1-2반 3번 → 10203)으로 맞춘다."""
+    found = re.fullmatch(r"([1-3])-(\d{1,2})", class_label)
+    for source in sources if found else []:
+        for student in source.get("_students", []):
+            number = student.get("학번") or ""
+            full = f"{found.group(1)}{int(found.group(2)):02d}{int(number):02d}" if number.isdigit() else ""
+            if len(number) <= 2 and number not in population and full in population:
+                student["학번"] = full
 
 
 def finalize_preparation(activity_dir, config: dict) -> dict:
@@ -535,6 +562,8 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
         has_answer = has_answer or bool(answer_sources)
 
         population, pop_codes = _merge_students(pop_sources)
+        _resolve_class_numbers([s for s in answer_sources if s.get("kind") == "individual-files"],
+                               infer_class_label(class_label) or "", population)
         answers, answer_codes = _merge_students(
             [s for s in answer_sources if s.get("kind") == "individual-files"]
         )
@@ -556,9 +585,7 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
 
         unmatched_ids = sorted(set(answers) - set(population)) if population else sorted(answers)
         for sid in sorted(set(answers) & set(population)):
-            left = population[sid].get("이름")
-            right = answers[sid].get("이름")
-            if left and right and left != right:
+            if _names_differ(population[sid]["이름"], answers[sid]["이름"]):
                 codes.append("IDENTITY_CONFLICT")
 
         if population and authoritative_population and not unified_answers:
@@ -648,9 +675,9 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
 
     work = _work_dir(root)
     work.mkdir(parents=True, exist_ok=True)
-    _atomic_json(work / LOCAL_MANIFEST_NAME, local_manifest)
-    _atomic_json(work / SAFE_SUMMARY_NAME, safe_summary)
-    _atomic_json(work / PROFILE_DRAFT_NAME, profile_draft)
+    pseudonymize._write_json(local_manifest, work / LOCAL_MANIFEST_NAME)
+    pseudonymize._write_json(safe_summary, work / SAFE_SUMMARY_NAME)
+    pseudonymize._write_json(profile_draft, work / PROFILE_DRAFT_NAME)
     return {"ok": True, "ready": interview_ready, "summary": safe_summary,
             "message": "활동 준비를 저장했습니다."}
 
@@ -664,91 +691,100 @@ class _PreparationServer(ThreadingHTTPServer):
         self.token = token
 
 
-class _PreparationHandler(BaseHTTPRequestHandler):
-    server: _PreparationServer
+class _LocalHandler(BaseHTTPRequestHandler):
+    """준비 화면과 마스킹 화면이 함께 쓰는 응답·인증. 127.0.0.1에서만 열린다."""
+
+    policy = ""
 
     def log_message(self, format, *args):  # noqa: A003 - BaseHTTPRequestHandler API
         return
 
-    def _headers(self, content_type: str, length: int):
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(length))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Content-Security-Policy", "default-src 'self'; connect-src 'self'; "
-                         "style-src 'self'; script-src 'self'; img-src 'self' data:; "
-                         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
-        self.end_headers()
-
-    def _send_bytes(self, body: bytes, content_type: str):
-        self._headers(content_type, len(body))
-        self.wfile.write(body)
-
-    def _send_json(self, value: dict, status=HTTPStatus.OK):
-        body = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(self, body: bytes, content_type: str, status=HTTPStatus.OK):
         self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        if self.policy:
+            self.send_header("Content-Security-Policy", self.policy)
         self.end_headers()
         self.wfile.write(body)
 
+    def _send_json(self, value: dict, status=HTTPStatus.OK):
+        self._send_bytes(json.dumps(value, ensure_ascii=False).encode("utf-8"),
+                         "application/json; charset=utf-8", status)
+
     def _authorized(self) -> bool:
-        parsed = urlparse(self.path)
-        query_token = parse_qs(parsed.query).get("token", [""])[0]
-        header_token = self.headers.get("X-Seteuk-Token", "")
-        return secrets.compare_digest(query_token or header_token, self.server.token)
+        query_token = parse_qs(urlparse(self.path).query).get("token", [""])[0]
+        given = query_token or self.headers.get("X-Seteuk-Token", "")
+        return secrets.compare_digest(given.encode("utf-8"), self.server.token.encode("utf-8"))
+
+    def _payload(self, limit: int) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > limit:
+            raise ValueError("요청이 너무 큽니다.")
+        return json.loads(self.rfile.read(length).decode("utf-8"))
+
+    def _stop_server(self, delay: float = 0.0):
+        timer = threading.Timer(delay, self.server.shutdown)
+        timer.daemon = True
+        timer.start()
+
+
+class _PreparationHandler(_LocalHandler):
+    server: _PreparationServer
+    policy = ("default-src 'self'; connect-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; "
+              "base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler API
-        parsed = urlparse(self.path)
-        path = unquote(parsed.path)
+        path = unquote(urlparse(self.path).path)
         if path == "/" and self._authorized():
             html = PREP_HTML.read_text(encoding="utf-8").replace("__SETEUK_TOKEN__", self.server.token)
             self._send_bytes(html.encode("utf-8"), "text/html; charset=utf-8")
-            return
-        if path == "/활동준비.css":
+        elif path == "/활동준비.css":
             self._send_bytes(PREP_CSS.read_bytes(), "text/css; charset=utf-8")
-            return
-        if path == "/활동준비.js":
+        elif path == "/활동준비.js":
             self._send_bytes(PREP_JS.read_bytes(), "text/javascript; charset=utf-8")
-            return
-        if path == FONT_PATH and FONT_FILE.is_file():
+        elif path == FONT_PATH and FONT_FILE.is_file():
             self._send_bytes(FONT_FILE.read_bytes(), "font/woff2")
-            return
-        if path == "/api/scan" and self._authorized():
+        elif path == "/api/scan" and self._authorized():
             self._send_json(scan_activity(self.server.activity_dir))
-            return
-        self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
+        else:
+            self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
 
     def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler API
-        parsed = urlparse(self.path)
+        path = urlparse(self.path).path
         if not self._authorized():
             self._send_json({"ok": False, "message": "세션이 만료되었습니다."}, HTTPStatus.FORBIDDEN)
-            return
-        if parsed.path not in {"/api/finalize", "/api/cancel"}:
-            self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
-            return
-        if parsed.path == "/api/cancel":
+        elif path == "/api/cancel":
             self._send_json({"ok": True, "message": "준비를 취소했습니다."})
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
-            return
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-            if length > 1_000_000:
-                raise ValueError("요청이 너무 큽니다.")
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            result = finalize_preparation(self.server.activity_dir, payload)
-        except (ValueError, json.JSONDecodeError) as exc:
-            self._send_json({"ok": False, "message": str(exc)}, HTTPStatus.BAD_REQUEST)
-            return
-        self._send_json(result, HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST)
-        if result.get("ok"):
-            timer = threading.Timer(1.0, self.server.shutdown)
-            timer.daemon = True
-            timer.start()
+            self._stop_server()
+        elif path != "/api/finalize":
+            self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
+        else:
+            try:
+                result = finalize_preparation(self.server.activity_dir, self._payload(1_000_000))
+            except ValueError as exc:  # JSONDecodeError도 여기에 든다
+                self._send_json({"ok": False, "message": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
+            self._send_json(result, HTTPStatus.OK if result.get("ok") else HTTPStatus.BAD_REQUEST)
+            if result.get("ok"):
+                self._stop_server(1.0)
+
+
+def _run_server(server, opened: str, closing: str, open_browser: bool) -> None:
+    url = f"http://127.0.0.1:{server.server_port}/?token={server.token}"
+    print(f"{opened}: {url}")
+    print(closing)
+    if open_browser:
+        webbrowser.open(url)
+    try:
+        server.serve_forever(poll_interval=0.15)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
 
 
 def serve_preparation(activity_dir, open_browser=True, port=0, force=False) -> int:
@@ -767,28 +803,9 @@ def serve_preparation(activity_dir, open_browser=True, port=0, force=False) -> i
             return 0
     token = "seteuk-" + secrets.token_urlsafe(24)  # 훅이 AI 접속을 알아보는 접두어
     server = _PreparationServer(("127.0.0.1", int(port)), root, token)
-    url = f"http://127.0.0.1:{server.server_port}/?token={token}"
-    print(f"세특 활동 준비실을 열었습니다: {url}")
-    print("화면에서 [준비 완료]를 누르면 이 실행은 자동으로 끝납니다.")
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever(poll_interval=0.15)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    _run_server(server, "세특 활동 준비실을 열었습니다",
+                "화면에서 [준비 완료]를 누르면 이 실행은 자동으로 끝납니다.", open_browser)
     return 0
-
-
-def _col_letter(index: int) -> str:
-    """0-indexed 열 번호를 엑셀 열 문자(A, B, ..., AA)로 바꾼다."""
-    result = []
-    n = index + 1
-    while n > 0:
-        n, rem = divmod(n - 1, 26)
-        result.append(chr(ord("A") + rem))
-    return "".join(reversed(result))
 
 
 def _safe_class_name(raw_label: str, index: int = 1) -> str:
@@ -809,6 +826,54 @@ def _load_manifest_or_raise(activity_dir) -> tuple[Path, dict]:
     if not manifest or manifest.get("준비완료") is not True:
         raise ValueError("활동 준비가 완료되지 않았습니다. 먼저 prepare_activity.py serve로 자료를 확정해 주세요.")
     return root, manifest
+
+
+def _assigned(manifest: dict, role: str):
+    """그 역할로 연결된 자료를 (순번, 화면에 낼 반 이름, 자료)로 돌려준다."""
+    for idx, item in enumerate(manifest.get("자료배정", []), start=1):
+        if role in (item.get("roles") or []):
+            yield idx, _safe_class_name(item.get("반", ""), idx), item
+
+
+def _assigned_files(root: Path, manifest: dict, role: str) -> list[tuple[str, Path, str | None]]:
+    """그 역할의 파일을 (반 이름, 경로, 시트)로 한 번씩만 돌려준다."""
+    found = {}
+    for _, safe_cls, item in _assigned(manifest, role):
+        for rel in item.get("경로") or []:
+            path = root / rel
+            if path.is_file():
+                found.setdefault((path, item.get("시트")), (safe_cls, path, item.get("시트")))
+    return list(found.values())
+
+
+def _scan_files(root: Path, item: dict) -> tuple[list[Path], list[Path]]:
+    """자료 안의 (PDF, 사진) 경로를 쪽 순서대로 돌려준다."""
+    paths = sorted((root / rel for rel in item.get("경로") or []), key=lambda p: _natural_key(p.name))
+    paths = [p for p in paths if p.is_file()]
+    return ([p for p in paths if p.suffix.lower() == ".pdf"],
+            [p for p in paths if p.suffix.lower() in IMAGE_SUFFIXES])
+
+
+def _students_by_class(manifest: dict) -> dict[str, list[dict]]:
+    return {cls.get("반", ""): cls.get("대상학생", []) for cls in manifest.get("반별연결", [])}
+
+
+def _load_roster(root: Path) -> dict:
+    """명렬.json을 읽는다. 없으면 준비실 자료로 만들고, 가릴 수 없는 한 글자 이름이 있으면 멈춘다."""
+    path = _work_dir(root) / "명렬.json"
+    if not path.is_file():
+        sync_roster_from_manifest(root)
+    roster = pseudonymize._read_json(path)
+    short = pseudonymize.count_short_names(roster)
+    if short:
+        raise ValueError(pseudonymize.SHORT_NAME_BLOCK_MESSAGE.format(n=short))
+    return roster
+
+
+def _stop_on_leak(texts, roster: dict, label: str) -> None:
+    leaks = pseudonymize.id_leak_count(texts, roster)
+    if leaks:
+        raise ValueError(f"{label} 중단: 학번 유출 {leaks}건이 발견되어 저장하지 않았습니다.")
 
 
 def _pdf_page_texts(path: Path) -> tuple[list[str], list[tuple[float, float]]]:
@@ -835,28 +900,21 @@ def _pdf_page_texts(path: Path) -> tuple[list[str], list[tuple[float, float]]]:
         return texts, sizes
 
 
+HEAD_CHARS = 200  # 학번과 이름을 적는 쪽 위쪽
+
+
 def _match_student_in_text(text: str, students: list[dict]) -> str | None:
-    """텍스트 안에서 학번(우선) 또는 고유 실명을 찾아 학번을 반환한다(로컬 전용)."""
-    if not text or not students:
-        return None
-    compact = re.sub(r"\s+", "", text)
-    # 1) 학번 정확 일치(4~6자리 숫자)
-    id_hits = []
-    for s in students:
-        sid = normalize_student_id(s.get("학번"))
-        if sid and len(sid) >= 4 and re.search(rf"(?<!\d){re.escape(sid)}(?!\d)", text):
-            id_hits.append(sid)
-    if len(set(id_hits)) == 1:
-        return id_hits[0]
-    # 2) 이름 일치(2자 이상, 해당 반 안에서 유일 일치)
-    name_hits = []
-    for s in students:
-        sid = normalize_student_id(s.get("학번"))
-        name = str(s.get("이름") or "").strip()
-        if sid and len(name) >= 2 and name in compact:
-            name_hits.append(sid)
-    if len(set(name_hits)) == 1:
-        return name_hits[0]
+    """글에서 학번이나 이름으로 학생 한 명을 찾는다(로컬 전용). 둘 이상이면 정하지 않는다.
+
+    답안에는 급우의 이름도 나오므로 학번과 이름을 적는 쪽 위쪽부터 본다.
+    """
+    text = pseudonymize.clean_text(text)
+    for part in (text[:HEAD_CHARS], text):
+        for key, patterns in (("학번", pseudonymize._id_patterns), ("이름", pseudonymize._full_name_patterns)):
+            hits = {normalize_student_id(s.get("학번")) for s in students
+                    if len(str(s.get(key) or "")) >= 2 and pseudonymize._found(part, patterns(str(s[key])))}
+            if len(hits) == 1:
+                return hits.pop()
     return None
 
 
@@ -893,50 +951,17 @@ def _inspect_pdf_file(path: Path, students: list[dict] | None = None) -> dict:
 
 
 def _inspect_xlsx_headers(path: Path, sheet: str | None, students: list[dict] | None = None) -> list[dict]:
-    """엑셀 지정 시트의 헤더 열(열 문자 + 헤더 라벨)만 실명 없이 반환한다."""
-    sheets = pseudonymize._sheets_from_xlsx(path)
-    target_rows = None
-    for sname, rows in sheets:
-        if sheet is None or sname == sheet:
-            target_rows = rows
-            break
-    if not target_rows:
-        return []
-
-    student_names = {
-        str(s.get("이름") or "").strip()
-        for s in (students or [])
-        if len(str(s.get("이름") or "").strip()) >= 2
-    }
-    # 첫 학생 데이터 행(4~6자리 학번 또는 2자 이상 학생 실명 포함)을 찾는다.
-    first_data_row = len(target_rows)
-    for r_idx, row in enumerate(target_rows[:25]):
-        for cell in row[:6]:
-            s = str(cell or "").strip()
-            if re.fullmatch(r"[1-3]\d{3,4}", s) or (s and s in student_names):
-                first_data_row = r_idx
-                break
-        if first_data_row != len(target_rows):
-            break
-    header_end = min(first_data_row, 6)
-    if header_end == 0:
-        return []
-    header_rows = target_rows[:header_end]
-    max_cols = max((len(r) for r in header_rows), default=0)
+    """표의 열 문자와 머리글만 돌려준다. AI가 읽는 값이므로 이름과 학번은 넣지 않는다."""
+    rows = next((rows for name, rows in pseudonymize._sheets_from_xlsx(path) if sheet is None or name == sheet), [])
+    known = [*(students or []), *pseudonymize._detect_from_rows(rows)["students"]]
+    header = _header_rows(rows, known)
     cols = []
-    for c_idx in range(max_cols):
-        parts = []
-        for r in header_rows:
-            val = str(r[c_idx]).strip() if c_idx < len(r) and r[c_idx] is not None else ""
-            if not val:
-                continue
-            # 혹시라도 학생 실명/학번이 헤더에 섞였으면 차단한다.
-            if re.search(r"(?<!\d)[1-3]\d{3,4}(?!\d)", val) or val in student_names:
-                continue
-            if val not in parts:
-                parts.append(val)
+    for c_idx in range(max((len(row) for row in header), default=0)):
+        parts = [text for text in dict.fromkeys(pseudonymize._cell(row, c_idx) for row in header)
+                 if text and not re.search(r"(?<!\d)[1-3]\d{4}(?!\d)", text)
+                 and not pseudonymize.scan_leak(text, {"students": known})]
         if parts:
-            cols.append({"열": _col_letter(c_idx), "헤더": " / ".join(parts)})
+            cols.append({"열": pseudonymize._col_letter(c_idx), "헤더": " / ".join(parts)})
     return cols
 
 
@@ -1115,7 +1140,7 @@ def sync_roster_from_manifest(activity_dir) -> dict:
         profile["최대바이트"] = ws["최대바이트"]
     if ws.get("평가확인일"):
         profile["평가자료확인일"] = ws["평가확인일"]
-    _atomic_json(profile_path, profile)
+    pseudonymize._write_json(profile, profile_path)
 
     confirm_path = out_dir / "확인.html"
     mapping = pseudonymize.load_mapping(work / "매핑.json")
@@ -1186,208 +1211,156 @@ def _reading_notes(body: str, notes) -> list[str]:
     return out
 
 
-def tokenize_answers_from_manifest(
-    activity_dir,
-    body_column: str | None = None,
-    title_column: str | None = None,
-) -> dict:
-    """활동준비(로컬전용).json에 연결된 학생 답안을 로컬에서 일괄 가명화한다."""
+def _masked_notes(notes: list[str], roster: dict, mapping: dict, owner_id: str) -> list[str]:
+    """비고에도 이름이나 학번을 적을 수 있으므로 본문과 같은 방식으로 가린다."""
+    return [pseudonymize.pseudonymize_text(note, roster, mapping, owner_id=owner_id)[0] for note in notes]
+
+
+def _table_answers(path: Path, sheet: str | None, body_column: str | None, title_column: str | None):
+    """표에서 [(학번, 답안, 옮긴 사람의 비고 또는 None)]과 아직 옮기지 않은 답안 수를 읽는다. 답안 열이 없으면 None."""
+    exported = None if body_column else _read_transcript_sheet(path, sheet)
+    if exported is not None:
+        return ([(row["학번"], row["본문"], row["비고"]) for row in exported if row["본문"].strip()],
+                sum(1 for row in exported if not row["본문"].strip() and "아직 안 옮김" in row["비고"]))
+    bodies = pseudonymize.parse_memo_xlsx(path, sheet=sheet, column=body_column,
+                                          aliases=pseudonymize.ANSWER_HEADER_ALIASES)
+    if not isinstance(bodies, tuple):
+        return None
+    titles = pseudonymize.parse_memo_xlsx(path, sheet=sheet, column=title_column) if title_column else None
+    titles = dict(titles[0]) if isinstance(titles, tuple) else {}
+    return [(sid, pseudonymize.with_title(titles.get(sid), body), None) for sid, body in bodies[0]], 0
+
+
+def _split_pdf_pages(path: Path, students: list[dict]) -> tuple[list[tuple[str, str]], int, int]:
+    """여러 학생이 든 텍스트 PDF를 쪽마다 학생에게 잇는다. (답안, 학생 모르는 쪽 수, 확인할 쪽 수)."""
+    found, unknown, unsure, last = [], 0, 0, None
+    for text in filter(str.strip, _pdf_page_texts(path)[0]):
+        sid = _match_student_in_text(text, students)
+        # 쪽 위쪽에 학번과 이름이 없어 본문에서 찾은 경우다. 급우를 언급한 문장일 수 있다.
+        unsure += bool(sid and sid != last and not _match_student_in_text(text[:HEAD_CHARS], students))
+        last = sid or last
+        if last:
+            found.append((last, text))
+        else:
+            unknown += 1
+    return found, unknown, unsure
+
+
+def _collect_answers(root: Path, manifest: dict, roster: dict, body_column, title_column):
+    """준비실에 연결된 답안을 학생별로 모은다. (학번→글 목록, 학번→비고, 마스킹할 스캔, 경고)."""
+    answers: dict[str, list[str]] = defaultdict(list)
+    notes: dict[str, list[str]] = {}
+    scans: list[dict] = []
+    warnings: list[str] = []
+    listed = {normalize_student_id(s.get("학번")) for s in roster.get("students", [])}
+    by_class = _students_by_class(manifest)
+    outside = 0
+
+    for _, safe_cls, item in _assigned(manifest, "answer"):
+        students = by_class.get(item.get("반", ""), roster.get("students", []))
+        rel_paths = [rel for rel in item.get("경로") or [] if (root / rel).is_file()]
+        found: list[tuple[str, str]] = []
+        if item.get("종류") == "table-sheet" and rel_paths:
+            table = _table_answers(root / rel_paths[0], item.get("시트"), body_column, title_column)
+            if table is None:
+                warnings.append(f"{safe_cls}: 엑셀 답안 본문 열을 자동 인식하지 못했습니다(--body-column으로 열을 지정해 주세요).")
+                continue
+            for sid, body, memo in table[0]:
+                found.append((sid, body))
+                if memo is not None:
+                    notes.setdefault(sid, []).extend(memo)
+            if table[1]:
+                warnings.append(f"{safe_cls}: 아직 글로 옮기지 않은 답안 {table[1]}명이 있습니다.")
+        else:
+            owners = {s.get("출처"): normalize_student_id(s.get("학번")) for s in item.get("학생") or []}
+            scanned, trouble = Counter(), Counter()
+            for rel in rel_paths:
+                path, suffix = root / rel, Path(rel).suffix.lower()
+                if suffix in IMAGE_SUFFIXES:
+                    scanned["image"] += 1
+                    continue
+                try:
+                    if suffix == ".pdf":
+                        info = _inspect_pdf_file(path)
+                        if info["판정"] == "pdf-scan":
+                            scanned["pdf-scan"] += info["페이지수"]
+                            continue
+                    sid = owners.get(rel) or _match_student_in_text(path.stem, students)
+                    if sid:
+                        text = _extract_text_from_file(path).strip()
+                        found += [(sid, text)] if text else []
+                        trouble["글이 없는 파일"] += not text
+                    elif suffix == ".pdf":
+                        pages, unknown, unsure = _split_pdf_pages(path, students)
+                        found += pages
+                        trouble["학생을 알 수 없는 PDF 쪽"] += unknown
+                        trouble["본문의 이름만으로 학생을 정해 확인이 필요한 PDF 쪽"] += unsure
+                    else:
+                        trouble["여러 학생이 들어 있어 나누지 못한 파일"] += 1
+                except extract_sources.UnsupportedFormatError:
+                    trouble[f"지원하지 않는 형식({suffix})의 파일"] += 1
+                except (OSError, ValueError, KeyError, RuntimeError, zipfile.BadZipFile, ElementTree.ParseError):
+                    trouble["손상되었거나 암호가 걸려 읽지 못한 파일"] += 1
+            scans += [{"source_id": item.get("source_id"), "반": safe_cls, "유형": kind,
+                       "페이지수": count, "대상학생수": len(students)} for kind, count in scanned.items()]
+            warnings += [f"{safe_cls}: {what} {count}개" for what, count in trouble.items() if count]
+        for sid, text in found:
+            sid = normalize_student_id(sid)
+            if sid not in listed:
+                outside += 1
+            elif text.strip():
+                answers[sid].append(text.strip())
+    if outside:
+        warnings.append(f"명단에 없는 학생의 답안 {outside}개는 제외했습니다.")
+    return answers, notes, scans, warnings
+
+
+def tokenize_answers_from_manifest(activity_dir, body_column: str | None = None,
+                                   title_column: str | None = None) -> dict:
+    """준비실에 연결된 학생 답안을 로컬에서 한꺼번에 가명화한다."""
     root, manifest = _load_manifest_or_raise(activity_dir)
     work = _work_dir(root)
-    roster_path = work / "명렬.json"
-    if not roster_path.is_file():
-        sync_roster_from_manifest(root)
-    roster = pseudonymize._read_json(roster_path)
-    short = pseudonymize.count_short_names(roster)
-    if short > 0:
-        raise ValueError(pseudonymize.SHORT_NAME_BLOCK_MESSAGE.format(n=short))
+    roster = _load_roster(root)
+    answers, notes, scans, warnings = _collect_answers(root, manifest, roster, body_column, title_column)
+    result = {"텍스트토큰화건수": 0, "총발급토큰수": 0, "급우로바꾼이름": 0, "학번유출": 0,
+              "스캔마스킹필요": scans, "경고": warnings}
+    if not answers:
+        return result
 
-    class_students: dict[str, list[dict]] = {
-        cls.get("반", ""): cls.get("대상학생", [])
-        for cls in manifest.get("반별연결", [])
-    }
+    map_path, out_path = work / "매핑.json", work / "토큰본.json"
+    mapping = pseudonymize.issue_tokens(roster, sorted(answers), existing=pseudonymize.load_mapping(map_path))
+    pseudonymize._write_json(mapping, map_path)
+    items = {it["토큰"]: it for it in pseudonymize._read_json(out_path).get("items", [])} if out_path.is_file() else {}
+    # 반과 학생 순서는 명렬을 따른다.
+    ordered = []
+    for student in roster.get("students", []):
+        sid = normalize_student_id(student.get("학번"))
+        token = mapping["map"].get(sid)
+        if sid in answers:
+            masked, warned = pseudonymize.pseudonymize_text("\n\n".join(answers[sid]), roster, mapping, owner_id=sid)
+            result["급우로바꾼이름"] += pseudonymize.replaced_name_count(warned)
+            items[token] = {"토큰": token, "반": student.get("반") or "", "본문": masked}
+            if sid in notes:
+                items[token].update({"신뢰도": "자동전사", "판독주의": _masked_notes(
+                    _reading_notes(masked, notes[sid]), roster, mapping, sid)})
+        if token in items:
+            ordered.append(items.pop(token))
+    ordered += items.values()
+    _stop_on_leak((it["본문"] for it in ordered), roster, "가명화")
+    pseudonymize._write_json({"items": ordered}, out_path)
+    return {**result, "텍스트토큰화건수": len(ordered), "총발급토큰수": len(mapping["map"])}
 
-    extracted_by_sid: dict[str, list[str]] = defaultdict(list)
-    transcribed: dict[str, list[str]] = {}
-    scan_required: list[dict] = []
-    warnings_out: list[str] = []
 
-    for idx, item in enumerate(manifest.get("자료배정", []), start=1):
-        if "answer" not in (item.get("roles") or []):
-            continue
-        raw_cls = item.get("반", "")
-        safe_cls = _safe_class_name(raw_cls, idx)
-        kind = item.get("종류")
-        rel_paths = list(item.get("경로") or [])
-        students = class_students.get(raw_cls, roster.get("students", []))
-
-        if kind == "table-sheet" and rel_paths:
-            fpath = root / rel_paths[0]
-            sheet = item.get("시트")
-            exported = None if body_column else _read_transcript_sheet(fpath, sheet)
-            if exported is not None:
-                waiting = 0
-                for row in exported:
-                    if row["본문"].strip():
-                        extracted_by_sid[row["학번"]].append(row["본문"])
-                        transcribed.setdefault(row["학번"], []).extend(row["비고"])
-                    elif "아직 안 옮김" in row["비고"]:
-                        waiting += 1
-                if waiting:
-                    warnings_out.append(f"{safe_cls}: 아직 글로 옮기지 않은 답안 {waiting}명이 있습니다.")
-                continue
-            result = pseudonymize.parse_memo_xlsx(
-                fpath, sheet=sheet, column=body_column,
-                aliases=pseudonymize.ANSWER_HEADER_ALIASES,
-            )
-            if isinstance(result, dict) or result is None:
-                warnings_out.append(
-                    f"{safe_cls}: 엑셀 답안 본문 열을 자동 인식하지 못했습니다(--body-column으로 열을 지정해 주세요)."
-                )
-                continue
-            pairs, _ = result
-            title_by_sid: dict[str, str] = {}
-            if title_column:
-                t_res = pseudonymize.parse_memo_xlsx(fpath, sheet=sheet, column=title_column)
-                if isinstance(t_res, tuple):
-                    for sid, title in t_res[0]:
-                        if str(title).strip():
-                            title_by_sid[str(sid)] = str(title).strip()
-            for sid, body in pairs:
-                sid_norm = normalize_student_id(sid)
-                if not sid_norm or not str(body or "").strip():
-                    continue
-                title = title_by_sid.get(str(sid), "")
-                full = f"[제목] {title}\n\n{body}" if title else str(body)
-                extracted_by_sid[sid_norm].append(full)
-
-        elif kind == "individual-files":
-            for s in item.get("학생", []):
-                sid = normalize_student_id(s.get("학번"))
-                rel = s.get("출처")
-                if not sid or not rel:
-                    continue
-                fpath = root / rel
-                if not fpath.is_file():
-                    continue
-                suffix = fpath.suffix.lower()
-                if suffix in {".png", ".jpg", ".jpeg"}:
-                    scan_required.append({
-                        "source_id": item.get("source_id"), "반": safe_cls,
-                        "유형": "image", "대상학생수": len(students),
-                    })
-                    break
-                if suffix == ".pdf":
-                    pdf_info = _inspect_pdf_file(fpath)
-                    if pdf_info["판정"] == "pdf-scan":
-                        scan_required.append({
-                            "source_id": item.get("source_id"), "반": safe_cls,
-                            "유형": "pdf-scan", "대상학생수": len(students),
-                        })
-                        break
-                try:
-                    text = _extract_text_from_file(fpath)
-                    if text.strip():
-                        extracted_by_sid[sid].append(text.strip())
-                except extract_sources.UnsupportedFormatError:
-                    warnings_out.append(f"{safe_cls}: 지원되지 않는 개별 파일 형식({suffix})이 있어 건너뛰었습니다.")
-
-        elif kind == "document":
-            for rel in rel_paths:
-                fpath = root / rel
-                if not fpath.is_file():
-                    continue
-                suffix = fpath.suffix.lower()
-                if suffix == ".pdf":
-                    pdf_info = _inspect_pdf_file(fpath, students)
-                    if pdf_info["판정"] == "pdf-scan":
-                        scan_required.append({
-                            "source_id": item.get("source_id"), "반": safe_cls,
-                            "유형": "pdf-scan", "페이지수": pdf_info["페이지수"],
-                            "대상학생수": len(students),
-                        })
-                        continue
-                    texts, _ = _pdf_page_texts(fpath)
-                    last_sid = None
-                    unmatched_pages = 0
-                    for p_text in texts:
-                        if not p_text.strip():
-                            continue
-                        sid = _match_student_in_text(p_text, students)
-                        if sid:
-                            last_sid = sid
-                            extracted_by_sid[sid].append(p_text.strip())
-                        elif last_sid:
-                            extracted_by_sid[last_sid].append(p_text.strip())
-                        else:
-                            unmatched_pages += 1
-                    if unmatched_pages:
-                        warnings_out.append(f"{safe_cls}: 텍스트 PDF에서 학생 식별 불가 페이지 {unmatched_pages}쪽이 있었습니다.")
-                elif suffix in {".png", ".jpg", ".jpeg"}:
-                    scan_required.append({
-                        "source_id": item.get("source_id"), "반": safe_cls,
-                        "유형": "image", "대상학생수": len(students),
-                    })
-                else:
-                    warnings_out.append(f"{safe_cls}: 통합 문서({suffix})의 학생별 자동 분리는 지원되지 않습니다.")
-
-    map_path = work / "매핑.json"
-    tok_path = work / "토큰본.json"
-    issued_count = 0
-    processed_count = 0
-    name_warnings = 0
-
-    if extracted_by_sid:
-        existing_map = pseudonymize.load_mapping(map_path)
-        submitted_ids = sorted(extracted_by_sid.keys())
-        mapping = pseudonymize.issue_tokens(roster, submitted_ids, existing=existing_map)
-        pseudonymize._write_json(mapping, map_path)
-        issued_count = len(mapping.get("map", {}))
-
-        class_by_sid = {normalize_student_id(s.get("학번")): s.get("반") or "" for s in roster.get("students", [])}
-        out_items = []
-        for sid, parts in extracted_by_sid.items():
-            token = mapping.get("map", {}).get(sid)
-            if not token:
-                continue
-            combined = "\n\n".join(parts)
-            masked, warns = pseudonymize.pseudonymize_text(combined, roster, mapping, owner_id=sid)
-            name_warnings += len(warns)
-            entry = {"토큰": token, "반": class_by_sid.get(sid, ""), "본문": masked}
-            if sid in transcribed:
-                entry.update({"신뢰도": "자동전사", "판독주의": _reading_notes(masked, transcribed[sid])})
-            out_items.append(entry)
-
-        leak_count = sum(
-            1
-            for item in out_items
-            for level, code, _ in pseudonymize.scan_leak(item["본문"], roster, scope="본문")
-            if level == "FAIL" and code == "ID_LEAK"
-        )
-        if leak_count > 0:
-            raise ValueError(f"가명화 중단: 학번 유출 {leak_count}건이 발견되어 저장하지 않았습니다.")
-
-        if tok_path.is_file():
-            existing_tok = pseudonymize._read_json(tok_path)
-            merged = {it["토큰"]: it for it in existing_tok.get("items", [])}
-            for it in out_items:
-                merged[it["토큰"]] = it
-            out_items = list(merged.values())
-        # 반과 학생 순서를 명렬대로 맞춘다.
-        order = {mapping["map"].get(normalize_student_id(s.get("학번"))): i
-                 for i, s in enumerate(roster.get("students", []))}
-        out_items.sort(key=lambda it: order.get(it["토큰"], len(order)))
-        pseudonymize._write_json({"items": out_items}, tok_path)
-        processed_count = len(out_items)
-
-    return {
-        "텍스트토큰화건수": processed_count,
-        "총발급토큰수": issued_count,
-        "본문이름치환경고": name_warnings,
-        "학번유출": 0,
-        "스캔마스킹필요": scan_required,
-        "경고": warnings_out,
-    }
+def _read_values(parse, path: Path, spec: str | None, sheet: str | None, label: str) -> tuple[list, int]:
+    """채점표의 한 열을 읽는다. (학번별 값, 값이 없는 줄 수). 읽지 못하면 이유를 알리고 멈춘다."""
+    result = parse(path, spec, sheet=sheet)
+    if isinstance(result, dict) and result.get("ambiguous"):
+        listed = ", ".join(f"{c['letter']}열({c['label']})" for c in result["candidates"])
+        raise ValueError(f"점수 열 후보가 여럿입니다(--column 지정 필요): {listed}")
+    if not isinstance(result, tuple):
+        raise ValueError(f"{label} 열('{spec}')을 읽지 못했습니다." if spec else
+                         "점수 열을 찾지 못했습니다. --column으로 열 문자나 헤더를 지정해 주세요.")
+    return result[0], result[1]
 
 
 def tokenize_score_from_manifest(
@@ -1403,106 +1376,56 @@ def tokenize_score_from_manifest(
     map_path = work / "매핑.json"
     if not map_path.is_file():
         raise ValueError("매핑.json이 없습니다. 먼저 답안 토큰화 또는 마스킹 매핑으로 토큰을 발급해 주세요.")
-    mapping = pseudonymize._read_json(map_path)
-
-    eval_targets: list[tuple[Path, str | None]] = []
-    seen_targets: set[tuple[str, str | None]] = set()
-    for item in manifest.get("자료배정", []):
-        if "evaluation" not in (item.get("roles") or []):
-            continue
-        for rel in item.get("경로") or []:
-            fpath = root / rel
-            if fpath.suffix.lower() != ".xlsx":
-                continue
-            key = (str(fpath.resolve()), item.get("시트"))
-            if key not in seen_targets:
-                seen_targets.add(key)
-                eval_targets.append((fpath, item.get("시트")))
-    if not eval_targets:
+    tokens = pseudonymize._read_json(map_path).get("map", {})
+    targets = [(path, sheet) for _, path, sheet in _assigned_files(root, manifest, "evaluation")
+               if pseudonymize.is_table(path)]
+    if not targets:
         raise ValueError("준비실에 연결된 엑셀 채점표(evaluation)가 없습니다.")
+    if sum(1 for value in (column, grade_column, sum_columns) if value) > 1:
+        raise ValueError("점수 열, 등급 열, 합산 열은 하나만 지정해 주세요. 평가요소 열은 함께 지정할 수 있습니다.")
+    elements, error = pseudonymize._parse_element_column_specs(element_columns)
+    if error:
+        raise ValueError(error)
 
-    merged_items: dict[str, dict] = {}
-    excluded_unmapped = 0
-    no_score_total = 0
+    # (저장할 항목, 평가요소 이름, 읽는 함수, 열)
+    if grade_column:
+        wanted = [("등급", None, pseudonymize.parse_grade_xlsx, grade_column)]
+    elif sum_columns:
+        wanted = [("합산", None, pseudonymize.parse_sum_columns_xlsx, sum_columns)]
+    elif column or not elements:
+        wanted = [("점수", None, pseudonymize.parse_score_xlsx, column)]
+    else:
+        wanted = []
+    wanted += [("평가요소", name, pseudonymize.parse_score_xlsx, spec) for name, spec in elements]
 
-    element_specs = None
-    if element_columns:
-        element_specs, err = pseudonymize._parse_element_column_specs(element_columns)
-        if err:
-            raise ValueError(err)
-
-    for fpath, sheet in eval_targets:
-        if grade_column:
-            res = pseudonymize.parse_grade_xlsx(fpath, grade_column, sheet=sheet)
-            if isinstance(res, dict) or res is None:
-                raise ValueError(f"등급 열('{grade_column}')을 읽지 못했습니다.")
-            pairs, no_score, _, _, _ = res
-            no_score_total += no_score
-            for sid, grade in pairs:
-                tok = mapping.get("map", {}).get(str(sid))
-                if not tok:
-                    excluded_unmapped += 1
+    merged: dict[str, dict] = {}
+    unmapped = no_score = 0
+    for path, sheet in targets:
+        for label, element, parse, spec in wanted:
+            pairs, missing = _read_values(parse, path, spec, sheet, label)
+            no_score += 0 if element else missing
+            for sid, value in pairs:
+                token = tokens.get(str(sid))
+                if not token:
+                    unmapped += 0 if element else 1
                     continue
-                merged_items.setdefault(tok, {"토큰": tok})["등급"] = grade
-            continue
+                entry = merged.setdefault(token, {"토큰": token})
+                if label == "등급":
+                    entry["등급"] = value
+                elif element:
+                    entry.setdefault("요소점수", {})[element] = pseudonymize._to_json_number(value)
+                else:
+                    entry["점수"] = pseudonymize._to_json_number(value)
 
-        if sum_columns:
-            res = pseudonymize.parse_sum_columns_xlsx(fpath, sum_columns, sheet=sheet)
-            if isinstance(res, dict) or res is None:
-                raise ValueError(f"합산 열('{sum_columns}')을 읽지 못했습니다.")
-            pairs, no_score, _, _, _ = res
-            no_score_total += no_score
-            for sid, val in pairs:
-                tok = mapping.get("map", {}).get(str(sid))
-                if not tok:
-                    excluded_unmapped += 1
-                    continue
-                merged_items.setdefault(tok, {"토큰": tok})["점수"] = pseudonymize._to_json_number(val)
-            continue
-
-        if column or not element_specs:
-            res = pseudonymize.parse_score_xlsx(fpath, column=column, sheet=sheet)
-            if isinstance(res, dict) and res.get("ambiguous"):
-                cands = ", ".join(f"{c['letter']}열({c['label']})" for c in res["candidates"])
-                raise ValueError(f"점수 열 후보가 여럿입니다(--column 지정 필요): {cands}")
-            if isinstance(res, dict) or res is None:
-                raise ValueError("점수 열을 찾지 못했습니다. --column으로 열 문자나 헤더를 지정해 주세요.")
-            pairs, no_score, _, _, _ = res
-            no_score_total += no_score
-            for sid, val in pairs:
-                tok = mapping.get("map", {}).get(str(sid))
-                if not tok:
-                    excluded_unmapped += 1
-                    continue
-                merged_items.setdefault(tok, {"토큰": tok})["점수"] = pseudonymize._to_json_number(val)
-
-        if element_specs:
-            for elem_name, col_spec in element_specs:
-                res = pseudonymize.parse_score_xlsx(fpath, column=col_spec, sheet=sheet)
-                if isinstance(res, dict) or res is None:
-                    raise ValueError(f"평가요소 열('{elem_name}={col_spec}')을 읽지 못했습니다.")
-                pairs, _, _, _, _ = res
-                for sid, val in pairs:
-                    tok = mapping.get("map", {}).get(str(sid))
-                    if not tok:
-                        continue
-                    entry = merged_items.setdefault(tok, {"토큰": tok})
-                    entry.setdefault("요소점수", {})[elem_name] = pseudonymize._to_json_number(val)
-
-    out_items = list(merged_items.values())
+    items = list(merged.values())
     out_path = work / "점수.json"
-    pseudonymize._write_json({"items": out_items}, out_path)
-
-    dist: dict = {}
-    for it in out_items:
-        key = it.get("점수", it.get("등급"))
-        if key is not None:
-            dist[str(key)] = dist.get(str(key), 0) + 1
+    pseudonymize._write_json({"items": items}, out_path)
+    totals = [it.get("점수", it.get("등급")) for it in items]
     return {
-        "수집인원": len(out_items),
-        "분포": dist,
-        "제외_매핑없음": excluded_unmapped,
-        "제외_점수없음": no_score_total,
+        "수집인원": len(items),
+        "분포": dict(Counter(str(value) for value in totals if value is not None)),
+        "제외_매핑없음": unmapped,
+        "제외_점수없음": no_score,
         "저장경로": str(out_path),
     }
 
@@ -1511,69 +1434,44 @@ def tokenize_memo_from_manifest(activity_dir, column: str | None = None) -> dict
     """활동준비(로컬전용).json의 observation(없으면 evaluation) 자료에서 관찰 메모를 토큰화한다."""
     root, manifest = _load_manifest_or_raise(activity_dir)
     work = _work_dir(root)
-    roster = pseudonymize._read_json(work / "명렬.json")
+    roster = _load_roster(root)
     mapping = pseudonymize._read_json(work / "매핑.json")
-    short = pseudonymize.count_short_names(roster)
-    if short > 0:
-        raise ValueError(pseudonymize.SHORT_NAME_BLOCK_MESSAGE.format(n=short))
-
-    obs_items = [it for it in manifest.get("자료배정", []) if "observation" in (it.get("roles") or [])]
-    if not obs_items:
-        obs_items = [it for it in manifest.get("자료배정", []) if "evaluation" in (it.get("roles") or [])]
-    if not obs_items:
+    targets = _assigned_files(root, manifest, "observation") or _assigned_files(root, manifest, "evaluation")
+    if not targets:
         raise ValueError("관찰 메모를 읽을 자료가 준비실에 연결되어 있지 않습니다.")
 
     merged: dict[str, list[str]] = defaultdict(list)
-    unread = 0
-    excluded = 0
-    name_warnings = 0
-    seen_targets: set[tuple[str, str | None]] = set()
-    for item in obs_items:
-        for rel in item.get("경로") or []:
-            fpath = root / rel
-            key = (str(fpath.resolve()), item.get("시트"))
-            if key in seen_targets or not fpath.is_file():
+    unread = excluded = replaced_names = 0
+    for _, path, sheet in targets:
+        if pseudonymize.is_table(path):
+            result = pseudonymize.parse_memo_xlsx(path, sheet=sheet, column=column)
+            pairs = result[0] if isinstance(result, tuple) else None
+        else:
+            pairs = pseudonymize.parse_memo_text(path) if path.suffix.lower() in {".txt", ".md"} else None
+        if pairs is None:
+            unread += 1
+            continue
+        for sid, memo in pairs:
+            token = mapping.get("map", {}).get(str(sid))
+            if not token:
+                excluded += 1
                 continue
-            seen_targets.add(key)
-            if fpath.suffix.lower() == ".xlsx":
-                res = pseudonymize.parse_memo_xlsx(fpath, sheet=item.get("시트"), column=column)
-                if not isinstance(res, tuple):
-                    unread += 1
-                    continue
-                pairs = res[0]
-            elif fpath.suffix.lower() in {".txt", ".md"}:
-                pairs = pseudonymize.parse_memo_text(fpath)
-            else:
-                unread += 1
-                continue
-            for sid, memo in pairs:
-                tok = mapping.get("map", {}).get(str(sid))
-                if not tok:
-                    excluded += 1
-                    continue
-                masked, warns = pseudonymize.pseudonymize_text(str(memo), roster, mapping, owner_id=str(sid))
-                name_warnings += len(warns)
-                if masked not in merged[tok]:
-                    merged[tok].append(masked)
+            masked, warned = pseudonymize.pseudonymize_text(str(memo), roster, mapping, owner_id=str(sid))
+            replaced_names += pseudonymize.replaced_name_count(warned)
+            if masked not in merged[token]:
+                merged[token].append(masked)
 
     # 한 학생의 메모가 여러 파일·시트·행에 있으면 모두 남긴다.
-    out_items = [{"토큰": t, "메모": "\n".join(notes)} for t, notes in merged.items()]
-    leak_count = sum(
-        1
-        for it in out_items
-        for level, code, _ in pseudonymize.scan_leak(it["메모"], roster, scope="본문")
-        if level == "FAIL" and code == "ID_LEAK"
-    )
-    if leak_count > 0:
-        raise ValueError(f"관찰 메모 중단: 학번 유출 {leak_count}건이 발견되어 저장하지 않았습니다.")
+    items = [{"토큰": token, "메모": "\n".join(memos)} for token, memos in merged.items()]
+    _stop_on_leak((it["메모"] for it in items), roster, "관찰 메모")
     out_path = work / "관찰메모.json"
-    pseudonymize._write_json({"items": out_items}, out_path)
+    pseudonymize._write_json({"items": items}, out_path)
     return {
-        "수집건수": len(out_items),
-        "메모수": sum(len(notes) for notes in merged.values()),
+        "수집건수": len(items),
+        "메모수": sum(len(memos) for memos in merged.values()),
         "읽지못한자료": unread,
         "제외_매핑없음": excluded,
-        "이름치환경고": name_warnings,
+        "급우로바꾼이름": replaced_names,
         "학번유출": 0,
         "저장경로": str(out_path),
     }
@@ -1587,20 +1485,6 @@ def _parse_box(spec: str) -> tuple[float, float, float, float]:
     if not (0.0 <= l < r <= 1.0 and 0.0 <= t < b <= 1.0):
         raise ValueError(f"박스 범위 오류('{spec}'): 0 <= left < right <= 1, 0 <= top < bottom <= 1이어야 합니다.")
     return (l, t, r, b)
-
-
-def _apply_multi_mask(src: Path, dst: Path, boxes: list[tuple[float, float, float, float]]) -> None:
-    """여러 비율 좌표를 검은 사각형으로 덮어 소유자 전용 권한(0o600)으로 저장한다."""
-    from PIL import Image, ImageDraw, ImageOps
-
-    img = Image.open(src).convert("RGB")
-    img = ImageOps.exif_transpose(img)
-    draw = ImageDraw.Draw(img)
-    for box in boxes:
-        draw.rectangle(mask_images._abs_box(img.size, box), fill=(0, 0, 0))
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    with mask_images._open_private_bytes(dst) as f:
-        img.save(f, format=mask_images._pil_format(dst))
 
 
 def _render_grid_image(src: Path, dst: Path) -> None:
@@ -1660,29 +1544,43 @@ def _submitted_sids_from_score(root: Path, manifest: dict, score_column: str, mi
     """채점표 지정 열의 점수(>= min_score)로 반별 제출자 학번 집합과 비식별 점수 분포를 구한다."""
     submitted: set[str] = set()
     class_dists: dict[str, dict[str, int]] = {}
-    for idx, item in enumerate(manifest.get("자료배정", []), start=1):
-        if "evaluation" not in (item.get("roles") or []):
+    for safe_cls, path, sheet in _assigned_files(root, manifest, "evaluation"):
+        if not pseudonymize.is_table(path):
             continue
-        safe_cls = _safe_class_name(item.get("반", ""), idx)
-        for rel in item.get("경로") or []:
-            fpath = root / rel
-            if fpath.suffix.lower() != ".xlsx" or not fpath.is_file():
-                continue
-            res = pseudonymize.parse_score_xlsx(fpath, column=score_column, sheet=item.get("시트"))
-            if not isinstance(res, tuple):
-                raise ValueError(f"{safe_cls}: 채점표 점수 열('{score_column}')을 읽지 못했습니다.")
-            pairs, no_score, _, _, _ = res
-            dist = class_dists.setdefault(safe_cls, {})
-            if no_score:
-                dist["빈칸/미입력"] = dist.get("빈칸/미입력", 0) + no_score
-            for sid, val in pairs:
-                sid_norm = normalize_student_id(sid)
-                num = pseudonymize._to_json_number(val)
-                key = f"{num}점"
-                dist[key] = dist.get(key, 0) + 1
-                if sid_norm and float(val) >= min_score:
-                    submitted.add(sid_norm)
+        pairs, no_score = _read_values(pseudonymize.parse_score_xlsx, path, score_column, sheet, "점수")
+        dist = class_dists.setdefault(safe_cls, {})
+        if no_score:
+            dist["빈칸/미입력"] = dist.get("빈칸/미입력", 0) + no_score
+        for sid, val in pairs:
+            key = f"{pseudonymize._to_json_number(val)}점"
+            dist[key] = dist.get(key, 0) + 1
+            if val >= min_score:
+                submitted.add(normalize_student_id(sid))
     return submitted, class_dists
+
+
+def _verify_row(out_dir: Path, cls: str, token: str, who: str, page: int, crop: Path, masked: Path) -> str:
+    cells = "".join(f"<td>{html_mod.escape(text)}</td>" for text in (cls, token, who, f"p{page}"))
+    images = "".join(f"<td><img class='{kind}' src='{html_mod.escape(path.relative_to(out_dir).as_posix())}'></td>"
+                     for kind, path in (("crop", crop), ("thumb", masked)))
+    return f"<tr>{cells}{images}</tr>"
+
+
+def _write_verify_page(out_dir: Path, rows: list[str]) -> Path:
+    """교사가 가린 결과와 학생 연결을 대조하는 화면(로컬 전용, destroy가 지운다)."""
+    path = out_dir / "확인_마스킹.html"
+    _write_private_text(
+        "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
+        "<title>마스킹 대조표(로컬 전용)</title>"
+        "<style>body{font-family:'Wanted Sans',sans-serif;margin:20px;background:#fff;color:#222;word-break:keep-all}"
+        "table{border-collapse:collapse;width:100%}"
+        "th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}"
+        "img{max-width:260px;border:1px solid #ccc} .crop{max-height:110px} .thumb{max-height:220px}</style></head><body>"
+        "<h1>마스킹 대조표</h1>"
+        "<p>학생 연결과 가린 결과 확인. 이 파일은 활동을 마칠 때 삭제됩니다.</p>"
+        "<table><thead><tr><th>반</th><th>토큰</th><th>학생</th><th>쪽</th><th>이름·학번 칸</th><th>AI에 보내는 사본</th></tr></thead><tbody>"
+        + "\n".join(rows) + "</tbody></table></body></html>", path)
+    return path
 
 
 def mask_pages_from_manifest(
@@ -1701,28 +1599,13 @@ def mask_pages_from_manifest(
     root, manifest = _load_manifest_or_raise(activity_dir)
     work = _work_dir(root)
     out_dir = root / OUTPUT_DIR_NAME
-    roster_path = work / "명렬.json"
-    if not roster_path.is_file():
-        sync_roster_from_manifest(root)
-    roster = pseudonymize._read_json(roster_path)
-
-    class_students: dict[str, list[dict]] = {
-        cls.get("반", ""): cls.get("대상학생", [])
-        for cls in manifest.get("반별연결", [])
-    }
-
+    roster = _load_roster(root)
+    class_students = _students_by_class(manifest)
     scan_sources = []
-    for idx, item in enumerate(manifest.get("자료배정", []), start=1):
-        if "answer" not in (item.get("roles") or []):
-            continue
+    for _, safe_cls, item in _assigned(manifest, "answer"):
         raw_cls = item.get("반", "")
-        safe_cls = _safe_class_name(raw_cls, idx)
-        if class_filter and safe_cls != class_filter and raw_cls != class_filter:
-            continue
-        rel_paths = list(item.get("경로") or [])
-        pdf_paths = [root / r for r in rel_paths if Path(r).suffix.lower() == ".pdf" and (root / r).is_file()]
-        img_paths = [root / r for r in rel_paths if Path(r).suffix.lower() in {".png", ".jpg", ".jpeg"} and (root / r).is_file()]
-        if pdf_paths or img_paths:
+        pdf_paths, img_paths = _scan_files(root, item)
+        if (pdf_paths or img_paths) and class_filter in (None, "", safe_cls, raw_cls):
             scan_sources.append((safe_cls, raw_cls, pdf_paths, img_paths))
 
     if not scan_sources:
@@ -1800,7 +1683,7 @@ def mask_pages_from_manifest(
         raw_pages: list[Path] = []
         for p_idx, pdf_p in enumerate(pdf_paths, start=1):
             raw_pages.extend(_render_pdf_to_pngs(pdf_p, raw_root / safe_cls / f"pdf_{p_idx:02d}", dpi=dpi))
-        raw_pages.extend(sorted(img_paths, key=lambda p: _natural_key(p.name)))
+        raw_pages.extend(img_paths)
 
         students = [
             s for s in class_students.get(raw_cls, [])
@@ -1822,71 +1705,33 @@ def mask_pages_from_manifest(
             existing_map = mapping
             pseudonymize._write_json(mapping, map_path)
 
-            masked_files = []
-            for s_idx, s in enumerate(students):
-                sid = normalize_student_id(s.get("학번"))
-                tok = mapping["map"][sid]
-                for p_off in range(pages_per_student):
-                    src_img = raw_pages[s_idx * pages_per_student + p_off]
-                    dst_img = masked_root / safe_cls / f"{tok}_p{p_off + 1:02d}.png"
-                    crop_img = crop_root / safe_cls / f"{tok}_p{p_off + 1:02d}_crop.png"
-                    _apply_multi_mask(src_img, dst_img, parsed_boxes)
-                    crop_img.parent.mkdir(parents=True, exist_ok=True)
-                    mask_images.crop_region(src_img, crop_img, parsed_boxes[0])
-                    masked_files.append(dst_img.name)
-                    verify_rows.append(
-                        f"<tr><td>{html_mod.escape(safe_cls)}</td><td>{html_mod.escape(tok)}</td>"
-                        f"<td>{html_mod.escape(sid)} {html_mod.escape(str(s.get('이름') or ''))}</td>"
-                        f"<td>p{p_off + 1}</td>"
-                        f"<td><img class='crop' src='{html_mod.escape(crop_img.relative_to(out_dir).as_posix())}'></td>"
-                        f"<td><img class='thumb' src='{html_mod.escape(dst_img.relative_to(out_dir).as_posix())}'></td></tr>"
-                    )
-            class_results.append({
-                "반": safe_cls, "상태": "완료", "메시지": count_msg,
-                "마스킹파일수": len(masked_files), "저장폴더": str(masked_root / safe_cls),
-            })
-        else:
-            # unmapped 모드: 학생 매핑 없이 페이지 번호로만 마스킹(교사가 확인_마스킹.html에서 누락 학생 확인)
-            for p_idx, src_img in enumerate(raw_pages, start=1):
-                dst_img = masked_root / safe_cls / f"{safe_cls}_p{p_idx:03d}.png"
-                crop_img = crop_root / safe_cls / f"{safe_cls}_p{p_idx:03d}_crop.png"
-                _apply_multi_mask(src_img, dst_img, parsed_boxes)
-                crop_img.parent.mkdir(parents=True, exist_ok=True)
-                mask_images.crop_region(src_img, crop_img, parsed_boxes[0])
-                verify_rows.append(
-                    f"<tr><td>{html_mod.escape(safe_cls)}</td><td>미매핑(p{p_idx:03d})</td>"
-                    f"<td>교사 확인 필요</td><td>p{p_idx}</td>"
-                    f"<td><img class='crop' src='{html_mod.escape(crop_img.relative_to(out_dir).as_posix())}'></td>"
-                    f"<td><img class='thumb' src='{html_mod.escape(dst_img.relative_to(out_dir).as_posix())}'></td></tr>"
-                )
-            class_results.append({
-                "반": safe_cls, "상태": "미매핑완료", "메시지": count_msg,
-                "마스킹파일수": len(raw_pages), "저장폴더": str(masked_root / safe_cls),
-            })
+            targets = [(mapping["map"][normalize_student_id(s.get("학번"))], p_off + 1,
+                        f"{normalize_student_id(s.get('학번'))} {s.get('이름') or ''}")
+                       for s in students for p_off in range(pages_per_student)]
+        else:  # unmapped: 학생을 정하지 않고 쪽 번호로만 가린다. 빠진 학생은 교사가 대조표에서 찾는다.
+            targets = [(safe_cls, p_idx, "교사 확인 필요") for p_idx in range(1, len(raw_pages) + 1)]
 
-    verify_html_path = out_dir / "확인_마스킹.html"
+        for src_img, (label, page, who) in zip(raw_pages, targets):
+            stem = f"{label}_p{page:02d}" if ok else f"{label}_p{page:03d}"
+            dst_img = masked_root / safe_cls / f"{stem}.png"
+            crop_img = crop_root / safe_cls / f"{stem}_crop.png"
+            mask_images.mask_region(src_img, dst_img, *parsed_boxes)
+            mask_images.crop_region(src_img, crop_img, parsed_boxes[0])
+            verify_rows.append(_verify_row(out_dir, safe_cls, label if ok else "미연결", who, page, crop_img, dst_img))
+        class_results.append({
+            "반": safe_cls, "상태": "완료" if ok else "미매핑완료", "메시지": count_msg,
+            "마스킹파일수": len(targets), "저장폴더": str(masked_root / safe_cls),
+        })
+
     if verify_rows:
-        verify_html = (
-            "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
-            "<title>마스킹·토큰 대조 확인(로컬 전용)</title>"
-            "<style>body{font-family:sans-serif;margin:20px;background:#f8f9fa} table{border-collapse:collapse;width:100%;background:#fff}"
-            "th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}"
-            "img.crop{max-width:260px;max-height:110px;border:1px solid #888}"
-            "img.thumb{max-width:260px;max-height:220px;border:1px solid #888}</style></head><body>"
-            "<h1>마스킹 결과 및 토큰↔학생 대조 확인 (로컬 전용)</h1>"
-            "<p>① 인적사항 크롭의 학번·이름이 예상 학생과 일치하는지 ② 오른쪽 마스킹 사본에 이름·학번이 전혀 남지 않았는지 확인해 주세요. (파기 대상 파일)</p>"
-            "<table><thead><tr><th>반</th><th>토큰</th><th>예상 학번·이름</th><th>쪽</th><th>가려진 인적사항 크롭</th><th>AI 전달용 마스킹 사본</th></tr></thead><tbody>"
-            + "\n".join(verify_rows)
-            + "</tbody></table></body></html>"
-        )
-        _write_private_text(verify_html, verify_html_path)
+        _write_verify_page(out_dir, verify_rows)
         # 마스킹 화면에서 만든 예전 쪽 목록이 남으면 없는 쪽을 빠졌다고 알리게 된다.
         (work / MASK_SUMMARY_NAME).unlink(missing_ok=True)
 
     return {
         "결과": class_results,
         "점수분포": score_dists,
-        "대조화면": str(verify_html_path) if verify_rows else None,
+        "대조화면": str(out_dir / "확인_마스킹.html") if verify_rows else None,
     }
 
 
@@ -2005,7 +1850,7 @@ def _save_shared_form(name, form) -> dict[str, dict]:
     forms[name] = _normalize_form(form)
     path = _shared_forms_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_json(path, forms)
+    pseudonymize._write_json(forms, path)
     return forms
 
 
@@ -2027,29 +1872,8 @@ class _MaskServer(ThreadingHTTPServer):
         self.commit_result: dict | None = None
 
 
-class _MaskHandler(BaseHTTPRequestHandler):
+class _MaskHandler(_LocalHandler):
     server: _MaskServer
-
-    def log_message(self, format, *args):  # noqa: A003
-        return
-
-    def _authorized(self) -> bool:
-        parsed = urlparse(self.path)
-        query_token = parse_qs(parsed.query).get("token", [""])[0]
-        header_token = self.headers.get("X-Seteuk-Token", "")
-        return secrets.compare_digest(query_token or header_token, self.server.token)
-
-    def _send_bytes(self, body: bytes, content_type: str, status=HTTPStatus.OK):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _send_json(self, value: dict, status=HTTPStatus.OK):
-        self._send_bytes(json.dumps(value, ensure_ascii=False).encode("utf-8"), "application/json; charset=utf-8", status)
 
     def do_GET(self):  # noqa: N802
         # 글꼴은 학생 자료가 아니고, 스타일에서 부를 때는 token을 붙일 수 없다.
@@ -2109,14 +1933,13 @@ class _MaskHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/cancel":
             self._send_json({"ok": True})
-            threading.Thread(target=self.server.shutdown, daemon=True).start()
+            self._stop_server()
             return
         if parsed.path not in {"/api/commit", "/api/form"}:
             self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            payload = self._payload(20_000_000)
             if parsed.path == "/api/form":
                 self._send_json({"ok": True, "saved_forms": _save_shared_form(payload.get("name"), payload.get("form"))})
                 return
@@ -2125,9 +1948,7 @@ class _MaskHandler(BaseHTTPRequestHandler):
                 _normalize_form(payload.get("form")), payload.get("assignments") or [])
             self.server.commit_result = result
             self._send_json({"ok": True, "summary": result})
-            timer = threading.Timer(1.0, self.server.shutdown)
-            timer.daemon = True
-            timer.start()
+            self._stop_server(1.0)
         except Exception as exc:
             self._send_json({"ok": False, "message": str(exc)}, HTTPStatus.BAD_REQUEST)
 
@@ -2252,33 +2073,13 @@ def _commit_mask_assignments(root: Path, class_pages: dict, form: dict, assignme
         submitted_per_class[cls].add(sid)
         class_counts[cls]["마스킹페이지수"] += 1
         safe_files.append({"반": cls, "토큰": tok, "쪽": p_num, "파일": dst_img.relative_to(work).as_posix()})
-        verify_rows.append(
-            f"<tr><td>{html_mod.escape(cls)}</td><td>{html_mod.escape(tok)}</td>"
-            f"<td>{html_mod.escape(sid)} {html_mod.escape(stu_name_by_sid.get(sid, ''))}</td>"
-            f"<td>p{p_num}</td>"
-            f"<td><img class='crop' src='{html_mod.escape(crop_img.relative_to(out_dir).as_posix())}'></td>"
-            f"<td><img class='thumb' src='{html_mod.escape(dst_img.relative_to(out_dir).as_posix())}'></td></tr>"
-        )
+        verify_rows.append(_verify_row(out_dir, cls, tok, f"{sid} {stu_name_by_sid.get(sid, '')}", p_num, crop_img, dst_img))
 
     for cls, sids in submitted_per_class.items():
         class_counts[cls]["제출학생수"] = len(sids)
         class_counts[cls]["미제출학생수"] = max(class_counts[cls]["대상학생수"] - len(sids), 0)
 
-    verify_html_path = out_dir / "확인_마스킹.html"
-    verify_html = (
-        "<!doctype html><html lang='ko'><head><meta charset='utf-8'>"
-        "<title>마스킹·토큰 확정 대조표(로컬 전용)</title>"
-        "<style>body{font-family:sans-serif;margin:20px;background:#f8f9fa} table{border-collapse:collapse;width:100%;background:#fff}"
-        "th,td{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}"
-        "img.crop{max-width:260px;max-height:110px;border:1px solid #888}"
-        "img.thumb{max-width:260px;max-height:220px;border:1px solid #888}</style></head><body>"
-        "<h1>마스킹 확정 대조표 (로컬 전용 · 파기 대상)</h1>"
-        "<table><thead><tr><th>반</th><th>토큰</th><th>확정 학생</th><th>쪽</th><th>인적사항 크롭</th><th>마스킹 사본</th></tr></thead><tbody>"
-        + "\n".join(verify_rows)
-        + "</tbody></table></body></html>"
-    )
-    _write_private_text(verify_html, verify_html_path)
-
+    _write_verify_page(out_dir, verify_rows)
     # 명단 확인.html도 제출 여부 포함으로 갱신
     confirm_html = pseudonymize._build_confirm_html(roster, mapping=mapping)
     _write_private_text(confirm_html, out_dir / "확인.html")
@@ -2292,8 +2093,8 @@ def _commit_mask_assignments(root: Path, class_pages: dict, form: dict, assignme
         "총마스킹파일수": len(safe_files),
         "마스킹파일목록": safe_files,
     }
-    _atomic_json(work / MASK_SUMMARY_NAME, summary)
-    _atomic_json(work / FORM_FILE_NAME, form)
+    pseudonymize._write_json(summary, work / MASK_SUMMARY_NAME)
+    pseudonymize._write_json(form, work / FORM_FILE_NAME)
     _save_mask_plan(work, class_pages, checked)
     return summary
 
@@ -2308,23 +2109,12 @@ def serve_mask_ui(
 ) -> int:
     root, manifest = _load_manifest_or_raise(activity_dir)
     work = _work_dir(root)
-    if not (work / "명렬.json").is_file():
-        sync_roster_from_manifest(root)
-
-    class_students: dict[str, list[dict]] = {
-        cls.get("반", ""): cls.get("대상학생", [])
-        for cls in manifest.get("반별연결", [])
-    }
+    _load_roster(root)
+    class_students = _students_by_class(manifest)
     raw_root = work / "스캔원본"
     class_pages: dict[str, dict] = {}
-    for idx, item in enumerate(manifest.get("자료배정", []), start=1):
-        if "answer" not in (item.get("roles") or []):
-            continue
-        raw_cls = item.get("반", "")
-        safe_cls = _safe_class_name(raw_cls, idx)
-        rel_paths = list(item.get("경로") or [])
-        pdf_paths = [root / r for r in rel_paths if Path(r).suffix.lower() == ".pdf" and (root / r).is_file()]
-        img_paths = [root / r for r in rel_paths if Path(r).suffix.lower() in {".png", ".jpg", ".jpeg"} and (root / r).is_file()]
+    for idx, safe_cls, item in _assigned(manifest, "answer"):
+        pdf_paths, img_paths = _scan_files(root, item)
         if not pdf_paths and not img_paths:
             continue
         pages: list[Path] = []
@@ -2332,14 +2122,14 @@ def serve_mask_ui(
                  for s in item.get("학생") or [] if s.get("출처")}
         hints: list[str | None] = []
         # 한 반의 답안이 여러 자료로 나뉠 수 있으므로 자료마다 다른 폴더에 그리고 쪽을 이어 붙인다.
-        for p_idx, pdf_p in enumerate(sorted(pdf_paths, key=lambda p: _natural_key(p.name)), start=1):
+        for p_idx, pdf_p in enumerate(pdf_paths, start=1):
             rendered = _render_pdf_to_pngs(pdf_p, raw_root / safe_cls / f"src_{idx:02d}_pdf_{p_idx:02d}", dpi=dpi)
             pages.extend(rendered)
             hints.extend([owner.get(str(pdf_p))] * len(rendered))
-        pages.extend(sorted(img_paths, key=lambda p: _natural_key(p.name)))
+        pages.extend(img_paths)
         students = [
             {"sid": normalize_student_id(s.get("학번")), "name": str(s.get("이름") or "")}
-            for s in class_students.get(raw_cls, [])
+            for s in class_students.get(item.get("반", ""), [])
             if normalize_student_id(s.get("학번"))
         ]
         hints.extend(owner.get(str(p)) for p in pages[len(hints):])
@@ -2362,17 +2152,8 @@ def serve_mask_ui(
         except (OSError, ValueError):
             form = None
     server = _MaskServer(("127.0.0.1", int(port)), root, token, class_pages, form, pages_per_student)
-    url = f"http://127.0.0.1:{server.server_port}/?token={token}"
-    print(f"개인정보 마스킹 화면을 열었습니다: {url}")
-    print("화면에서 [확정 및 저장] 또는 [취소]를 누르면 이 실행은 자동으로 끝납니다.")
-    if open_browser:
-        webbrowser.open(url)
-    try:
-        server.serve_forever(poll_interval=0.15)
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    _run_server(server, "개인정보 마스킹 화면을 열었습니다",
+                "화면에서 [확정 및 저장] 또는 [취소]를 누르면 이 실행은 자동으로 끝납니다.", open_browser)
 
     if server.commit_result:
         print(json.dumps(server.commit_result, ensure_ascii=False, indent=2))
@@ -2476,7 +2257,7 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
 
     # 명렬 순서대로 정렬해 반·학생 순서를 100% 보존한다.
     out_items = []
-    name_warnings = merged_count = missing_pages = 0
+    replaced_names = merged_count = missing_pages = 0
     for s in roster.get("students", []):
         sid = normalize_student_id(s.get("학번"))
         tok = mapping.get("map", {}).get(sid)
@@ -2490,7 +2271,7 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
         missing_pages += len(item["빠진쪽"])
         body = item["본문"]
         masked_body, warns = pseudonymize.pseudonymize_text(body, roster, mapping, owner_id=sid)
-        name_warnings += len(warns)
+        replaced_names += pseudonymize.replaced_name_count(warns)
         sc_info = scores_by_tok.get(tok, {})
         score_val = sc_info.get("점수")
         tier = sc_info.get("등급")
@@ -2502,7 +2283,7 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
             "점수": score_val,
             "수준": tier,
             "신뢰도": item["신뢰도"],
-            "판독주의": _reading_notes(masked_body, item["판독주의"]),
+            "판독주의": _masked_notes(_reading_notes(masked_body, item["판독주의"]), roster, mapping, sid),
             "본문": masked_body,
         }
         for key in ("등급", "요소점수"):
@@ -2510,14 +2291,7 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
                 entry[key] = sc_info[key]
         out_items.append(entry)
 
-    leak_count = sum(
-        1
-        for it in out_items
-        for level, code, _ in pseudonymize.scan_leak(it["본문"], roster, scope="본문")
-        if level == "FAIL" and code == "ID_LEAK"
-    )
-    if leak_count > 0:
-        raise ValueError(f"전사 병합 중단: 학번 유출 {leak_count}건이 발견되어 저장하지 않았습니다.")
+    _stop_on_leak((it["본문"] for it in out_items), roster, "전사 병합")
 
     pseudonymize._write_json({"items": out_items}, out_path)
     levels = Counter(str(it["수준"]) for it in out_items if it.get("수준") is not None)
@@ -2532,7 +2306,7 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
         "수준분포": dict(levels),
         "점수는있고수준없음": no_level,
         "예상제출인원": len(rev_map),
-        "본문이름치환경고": name_warnings,
+        "급우로바꾼이름": replaced_names,
         "학번유출": 0,
         "저장경로": str(out_path),
     }
@@ -2544,152 +2318,42 @@ def merge_transcriptions_from_manifest(activity_dir, inputs: list[str]) -> dict:
     return result
 
 
-NAME_CHECK_FILES = (("토큰본.json", ("제목", "본문")), ("관찰메모.json", ("메모",)))
-
-
-def _word_like_names(work: Path) -> list[dict]:
-    """이름인지 낱말인지 알 수 없어 가리지 않은 말을 명렬 순서로 센다(실명 포함, 로컬 전용)."""
-    roster_path = work / "명렬.json"
-    if not roster_path.is_file():
-        return []
-    texts = []
-    for filename, keys in NAME_CHECK_FILES:
-        if (work / filename).is_file():
-            items = pseudonymize._read_json(work / filename).get("items", [])
-            texts += [str(item[key]) for item in items for key in keys if item.get(key)]
-    found = []
-    for given in pseudonymize.ambiguous_given_names(pseudonymize._read_json(roster_path)):
-        pattern = pseudonymize.ambiguous_pattern(given)
-        hits = [(text, m) for text in texts for m in pattern.finditer(text)]
-        if hits:
-            found.append({"낱말": given, "횟수": len(hits), "예": [
-                " ".join(text[max(0, m.start() - 18):m.end() + 18].split()) for text, m in hits[:3]]})
-    return found
-
-
-def _name_check_html(found: list[dict]) -> str:
-    from html import escape
-
-    rows = "\n".join(
-        f"      <tr><td>{i}</td><td>{escape(x['낱말'])}</td><td>{x['횟수']}</td>"
-        f"<td>{'<br>'.join(escape(example) for example in x['예'])}</td></tr>"
-        for i, x in enumerate(found, start=1))
-    return f"""<!DOCTYPE html>
-<html lang="ko">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>이름 확인</title>
-<style>
-  body {{ margin: 2.5rem auto; max-width: 46rem; padding: 0 1.25rem; background: #fff; color: #1a1a1a;
-         font: 1rem/1.6 "Wanted Sans Variable", "Wanted Sans", "Malgun Gothic", sans-serif;
-         word-break: keep-all; overflow-wrap: break-word; }}
-  h1 {{ font-size: 1.4rem; text-wrap: balance; }}
-  p {{ text-wrap: pretty; }}
-  table {{ width: 100%; border-collapse: collapse; margin-top: 1.25rem; }}
-  th, td {{ padding: .6rem .5rem; border-bottom: 1px solid #e3e3e3; text-align: left; vertical-align: top; }}
-  th {{ white-space: nowrap; }}
-</style>
-</head>
-<body>
-  <h1>이름 확인</h1>
-  <p>학생 이름이면 해당 번호를 대화창에 입력</p>
-  <table>
-    <thead><tr><th>번호</th><th>낱말</th><th>횟수</th><th>쓰인 곳</th></tr></thead>
-    <tbody>
-{rows}
-    </tbody>
-  </table>
-</body>
-</html>
-"""
-
-
-def check_names(activity_dir, hide: str | None = None) -> dict:
-    """흔한 낱말과 같은 이름을 교사가 화면에서 보고 번호로 가린다. 반환값에는 이름을 넣지 않는다."""
-    root = Path(activity_dir).resolve()
-    work, page = _work_dir(root), root / OUTPUT_DIR_NAME / "확인_이름.html"
-    found = _word_like_names(work)
-    if not found:
-        page.unlink(missing_ok=True)
-        return {"확인할이름": 0}
-    if not hide:
-        _write_private_text(_name_check_html(found), page)
-        return {"확인할이름": len(found), "확인화면": str(page),
-                "다음": "교사가 화면을 보고 이름인 번호를 알려 주면 --hide 번호(또는 all)로 가립니다."}
-
-    if hide.strip().lower() == "all":
-        chosen = set(range(1, len(found) + 1))
-    else:
-        parts = [x.strip() for x in hide.split(",") if x.strip()]
-        if not parts or not all(x.isdigit() and 1 <= int(x) <= len(found) for x in parts):
-            raise ValueError(f"--hide에는 1부터 {len(found)}까지의 번호나 all을 쓰세요.")
-        chosen = {int(x) for x in parts}
-    givens = [found[i - 1]["낱말"] for i in sorted(chosen)]
-    names = {str(s.get("학번")): str(s.get("이름") or "")
-             for s in pseudonymize._read_json(work / "명렬.json").get("students", [])}
-    owners = {token: names.get(str(sid), "")[1:]
-              for sid, token in (pseudonymize.load_mapping(work / "매핑.json") or {}).get("map", {}).items()}
-    hidden = 0
-    for filename, keys in NAME_CHECK_FILES:
-        path = work / filename
-        if not path.is_file():
-            continue
-        data = pseudonymize._read_json(path)
-        for item in data.get("items", []):
-            token = item.get("토큰")
-            for given in givens:
-                word = token if token and owners.get(token) == given else "급우"
-                pattern = pseudonymize.ambiguous_pattern(given)
-                for key in keys:
-                    if item.get(key):
-                        item[key], count = pattern.subn(lambda m: word + m.group(1), str(item[key]))
-                        hidden += count
-        pseudonymize._write_json(data, path)
-    page.unlink(missing_ok=True)
-    return {"가린이름": len(givens), "가린횟수": hidden}
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="세특 활동 준비실 — 자료 분류·학생 연결·AI용 요약")
-    sub = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True)
 
-    command = sub.add_parser("scan", help="활동 폴더를 로컬에서 탐색하고 익명 집계만 출력한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    def add(name: str, help_text: str) -> argparse.ArgumentParser:
+        command = commands.add_parser(name, help=help_text)
+        command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+        return command
 
-    command = sub.add_parser("serve", help="로컬 활동 준비 화면을 연다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("scan", "활동 폴더를 로컬에서 탐색하고 익명 집계만 출력한다")
+
+    command = add("serve", "로컬 활동 준비 화면을 연다")
     command.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않는다")
     command.add_argument("--port", type=int, default=0, help="로컬 포트(기본: 빈 포트 자동 선택)")
     command.add_argument("--force", action="store_true", help="준비 완료 상태여도 화면을 다시 연다")
 
-    command = sub.add_parser("status", help="입력 변경 여부와 준비 상태만 익명으로 확인한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("status", "입력 변경 여부와 준비 상태만 익명으로 확인한다")
 
-    command = sub.add_parser("inspect", help="준비실 선택 자료의 형식·열 헤더·PDF 페이지 수만 익명으로 확인한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("inspect", "준비실 선택 자료의 형식·열 헤더·PDF 페이지 수만 익명으로 확인한다")
 
-    command = sub.add_parser("sync-roster", help="준비실 대상 학생으로 명렬.json·활동프로파일·확인.html을 생성한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("sync-roster", "준비실 대상 학생으로 명렬.json·활동프로파일·확인.html을 생성한다")
 
-    command = sub.add_parser("tokenize-answers", help="준비실에 연결된 텍스트/엑셀/텍스트PDF 답안을 로컬에서 일괄 가명화한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("tokenize-answers", "준비실에 연결된 텍스트/엑셀/텍스트PDF 답안을 로컬에서 일괄 가명화한다")
     command.add_argument("--body-column", help="엑셀 답안 본문 열(문자 또는 헤더 이름)")
     command.add_argument("--title-column", help="엑셀 답안 제목 열(문자 또는 헤더 이름)")
 
-    command = sub.add_parser("tokenize-score", help="준비실에 연결된 채점표에서 점수를 로컬에서 토큰화한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("tokenize-score", "준비실에 연결된 채점표에서 점수를 로컬에서 토큰화한다")
     command.add_argument("--column", help="총점 열(문자 또는 헤더 이름)")
     command.add_argument("--element-column", action="append", help="평가요소 열('요소명=열' 반복 지정)")
     command.add_argument("--grade-column", help="등급 열(문자 또는 헤더 이름)")
     command.add_argument("--sum-columns", help="합산 범위(예: E:J)")
 
-    command = sub.add_parser("tokenize-memo", help="준비실에 연결된 관찰 메모를 로컬에서 토큰화한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("tokenize-memo", "준비실에 연결된 관찰 메모를 로컬에서 토큰화한다")
     command.add_argument("--column", help="메모 열(문자 또는 헤더 이름)")
 
-    command = sub.add_parser("mask-pages", help="스캔 PDF/이미지 답안을 로컬에서 렌더링·마스킹하고 대조 화면을 만든다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("mask-pages", "스캔 PDF/이미지 답안을 로컬에서 렌더링·마스킹하고 대조 화면을 만든다")
     command.add_argument("--class-label", help="특정 반만 처리할 때 지정(예: 2-1)")
     command.add_argument("--mask-box", action="append", help="가릴 영역 비율 좌표 'left,top,right,bottom'(반복 가능)")
     command.add_argument("--pages-per-student", type=int, default=1, help="학생당 페이지 수(기본: 1)")
@@ -2700,21 +2364,15 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--submitted-from-score-column", help="채점표 점수 열(예: J)에서 점수 있는 학생만 제출자로 자동 선별")
     command.add_argument("--min-score", type=float, default=0.01, help="제출 판정 최소 점수(기본: 0.01, 즉 0점·빈칸 제외)")
 
-    command = sub.add_parser("serve-mask", help="로컬 브라우저에서 스캔 답안의 미제출자·학생 연결·마스킹을 눈으로 확인하고 확정한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("serve-mask", "로컬 브라우저에서 스캔 답안의 미제출자·학생 연결·마스킹을 눈으로 확인하고 확정한다")
     command.add_argument("--mask-box", action="append", help="이름 칸 초기 비율 좌표 'left,top,right,bottom'(반복 가능)")
     command.add_argument("--pages-per-student", type=int, default=0, help="학생당 쪽 수(기본: 전체 쪽 수와 인원으로 어림)")
     command.add_argument("--dpi", type=int, default=200, help="PDF 렌더링 해상도(기본: 200)")
     command.add_argument("--no-open", action="store_true", help="브라우저를 자동으로 열지 않는다")
     command.add_argument("--port", type=int, default=0, help="로컬 포트(기본: 빈 포트 자동 선택)")
 
-    command = sub.add_parser("merge-transcriptions", help="전사 토큰본들을 명렬·점수와 결합하고 본문 잔여 실명·학번을 재검사한다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
+    command = add("merge-transcriptions", "전사 토큰본들을 명렬·점수와 결합하고 본문 잔여 실명·학번을 재검사한다")
     command.add_argument("--input", action="append", required=True, help="전사 JSON 파일 경로(반복 지정)")
-
-    command = sub.add_parser("check-names", help="흔한 낱말과 같아 가리지 않은 이름을 교사 화면으로 보여 주고, 번호로 가린다")
-    command.add_argument("--activity", required=True, help="교사가 지정한 활동 폴더")
-    command.add_argument("--hide", help="교사가 이름이라고 알려 준 번호(예: 2,5) 또는 all")
     return parser
 
 
@@ -2735,128 +2393,49 @@ def main(argv=None) -> int:
         sys.stderr.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     _mark_activity(args.activity)
-
-    def show(result: dict) -> None:
-        unsure = len(_word_like_names(_work_dir(Path(args.activity).resolve())))
-        if unsure:
-            result["이름확인필요"] = unsure  # check-names로 교사에게 묻는다
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-
-    if args.command == "scan":
-        try:
-            result = scan_activity(args.activity)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        warning_count = sum(bool(source.get("warnings")) for source in result["sources"])
-        print(f"활동 준비 탐색: 파일 {result['file_count']}개, 자료 묶음 {result['source_count']}개, "
-              f"확인 필요 묶음 {warning_count}개")
-        unreadable = _unreadable_count(Path(args.activity).resolve())
-        if unreadable:
-            print(f"읽지 못하는 형식의 파일 {unreadable}개는 제외했습니다. 답안이나 채점표라면 xlsx, hwpx, pdf로 "
-                  "다시 저장하도록 교사에게 알려 주세요.")
-        return 0
-    if args.command == "status":
-        try:
-            result = preparation_status(args.activity)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False))
-        return 0
-    if args.command == "inspect":
-        try:
-            result = inspect_prepared_activity(args.activity)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "sync-roster":
-        try:
-            result = sync_roster_from_manifest(args.activity)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "tokenize-answers":
-        try:
-            result = tokenize_answers_from_manifest(
-                args.activity, body_column=args.body_column, title_column=args.title_column,
-            )
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        show(result)
-        return 0
-    if args.command == "tokenize-score":
-        try:
-            result = tokenize_score_from_manifest(
+    if args.command == "serve":
+        return serve_preparation(args.activity, open_browser=not args.no_open, port=args.port, force=args.force)
+    try:
+        if args.command == "serve-mask":
+            return serve_mask_ui(args.activity, mask_boxes=args.mask_box, pages_per_student=args.pages_per_student,
+                                 dpi=args.dpi, open_browser=not args.no_open, port=args.port)
+        if args.command == "scan":
+            return _print_scan(args.activity)
+        result = {
+            "status": lambda: preparation_status(args.activity),
+            "inspect": lambda: inspect_prepared_activity(args.activity),
+            "sync-roster": lambda: sync_roster_from_manifest(args.activity),
+            "tokenize-answers": lambda: tokenize_answers_from_manifest(
+                args.activity, body_column=args.body_column, title_column=args.title_column),
+            "tokenize-score": lambda: tokenize_score_from_manifest(
                 args.activity, column=args.column, element_columns=args.element_column,
-                grade_column=args.grade_column, sum_columns=args.sum_columns,
-            )
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "tokenize-memo":
-        try:
-            result = tokenize_memo_from_manifest(args.activity, column=args.column)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        show(result)
-        return 0
-    if args.command == "mask-pages":
-        try:
-            missing = [x.strip() for x in (args.missing_sids or "").split(",") if x.strip()]
-            result = mask_pages_from_manifest(
-                args.activity,
-                class_filter=args.class_label,
-                mask_boxes=args.mask_box,
-                pages_per_student=args.pages_per_student,
-                dpi=args.dpi,
-                preview_only=args.preview,
-                unmapped=args.unmapped,
-                missing_sids=missing,
-                submitted_from_score_column=args.submitted_from_score_column,
-                min_score=args.min_score,
-            )
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "serve-mask":
-        return serve_mask_ui(
-            args.activity,
-            mask_boxes=args.mask_box,
-            pages_per_student=args.pages_per_student,
-            dpi=args.dpi,
-            open_browser=not args.no_open,
-            port=args.port,
-        )
-    if args.command == "check-names":
-        try:
-            result = check_names(args.activity, hide=args.hide)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        print(json.dumps(result, ensure_ascii=False, indent=2))
-        return 0
-    if args.command == "merge-transcriptions":
-        try:
-            result = merge_transcriptions_from_manifest(args.activity, args.input)
-        except ValueError as exc:
-            print(str(exc))
-            return 1
-        show(result)
-        return 0
-    return serve_preparation(args.activity, open_browser=not args.no_open,
-                             port=args.port, force=args.force)
+                grade_column=args.grade_column, sum_columns=args.sum_columns),
+            "tokenize-memo": lambda: tokenize_memo_from_manifest(args.activity, column=args.column),
+            "mask-pages": lambda: mask_pages_from_manifest(
+                args.activity, class_filter=args.class_label, mask_boxes=args.mask_box,
+                pages_per_student=args.pages_per_student, dpi=args.dpi, preview_only=args.preview,
+                unmapped=args.unmapped, missing_sids=(args.missing_sids or "").split(","),
+                submitted_from_score_column=args.submitted_from_score_column, min_score=args.min_score),
+            "merge-transcriptions": lambda: merge_transcriptions_from_manifest(args.activity, args.input),
+        }[args.command]()
+    except ValueError as exc:
+        print(str(exc))
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=None if args.command == "status" else 2))
+    return 0
+
+
+def _print_scan(activity_dir) -> int:
+    result = scan_activity(activity_dir)
+    warning_count = sum(bool(source.get("warnings")) for source in result["sources"])
+    print(f"활동 준비 탐색: 파일 {result['file_count']}개, 자료 묶음 {result['source_count']}개, "
+          f"확인 필요 묶음 {warning_count}개")
+    unreadable = _unreadable_count(Path(activity_dir).resolve())
+    if unreadable:
+        print(f"읽지 못하는 형식의 파일 {unreadable}개는 제외했습니다. 답안이나 채점표라면 xlsx, hwpx, pdf로 "
+              "다시 저장하도록 교사에게 알려 주세요.")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(pseudonymize.run_cli(main))

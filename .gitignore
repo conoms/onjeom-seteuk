@@ -20,7 +20,30 @@ wiki/성장/*
 검수본*.json
 검수diff*.json
 확인*.html
-검수.html
+검수*.html
+!tools/검수템플릿.html
+활동준비*.json
+세특작성*.json
+세특실행*.json
+세특학생묶음*.json
+토큰초안*.json
+토큰확정*.json
+실명초안*.json
+의미검수*.json
+배분*.json
+생성계약*.json
+생성입력*.json
+책정보*.json
+페이지매핑*.json
+마스킹요약*.json
+마스킹안내*.json
+참고메모*.json
+제출자*.txt
+.세특활동진행중.json
+.review_diff_verified.json
+세특 결과/
+*.xlsm
+*.csv
 *.xlsx
 *.xls
 # 연습용 자료는 지어낸 학생만 담는다

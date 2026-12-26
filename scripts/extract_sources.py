@@ -2,23 +2,25 @@
 # -*- coding: utf-8 -*-
 """입력 정규화 폴백 추출기 — 외부 MCP 없이 학생 원본에서 텍스트를 뽑는다.
 
-지원: hwpx(zip+xml, 표준 라이브러리), xlsx(openpyxl), 확장자 위장 HTML, 일반 텍스트.
-지원 밖 포맷은 SKILL.md의 폴백 절차를 따른다: 이미지·스캔 pdf는 Claude가 직접
-읽어 전사하고, hwp 바이너리는 한글에서 hwpx나 pdf로 다시 저장하도록 안내한다.
+지원: hwpx·docx(zip+xml, 표준 라이브러리), xlsx(openpyxl), 확장자 위장 HTML, 일반 텍스트.
+지원 밖 포맷은 SKILL.md의 절차를 따른다: 이미지·스캔 pdf는 serve-mask로 이름과 학번을
+가린 사본만 옮겨 적고, hwp 바이너리는 한글에서 hwpx나 pdf로 다시 저장하도록 안내한다.
 """
 from __future__ import annotations
 
+import re
 import sys
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+from pseudonymize import _read_text
+
 GUIDANCE = {
     "hwp-or-ole": "hwp 바이너리(또는 구형 xls) 파일입니다. 한글이나 엑셀에서 hwpx, xlsx, pdf 형식으로 다시 저장해 주세요.",
-    "image": "이미지 파일입니다. Claude가 파일을 직접 읽어 전사하세요(외부 OCR 불필요).",
-    "pdf": "pdf 파일입니다. Claude가 직접 읽어 전사하거나(스캔 포함) 텍스트 pdf는 pypdf로 추출하세요.",
-    "docx": "docx 파일입니다. 사용 가능한 문서 파싱 도구를 활용하거나 pdf로 변환해 주세요.",
+    "image": "이미지 파일입니다. serve-mask로 이름과 학번을 가린 뒤 사본만 전사하세요.",
+    "pdf": "pdf 파일입니다. 준비실에서 답안으로 연결하세요. 스캔한 답안은 serve-mask로 가린 사본만 전사합니다.",
     "zip": "알 수 없는 zip 계열 파일입니다. 원본 형식을 확인해 주세요.",
 }
 
@@ -54,64 +56,89 @@ def sniff_format(path) -> str:
     return "text"
 
 
+def _paragraphs(root) -> list[str]:
+    """한글·워드 문서의 문단을 순서대로 읽는다. 표 안의 문단은 바깥 문단에 겹쳐 넣지 않는다."""
+    out: list[str] = []
+
+    def walk(node, line):
+        for child in node:
+            tag = child.tag.rsplit("}", 1)[-1] if isinstance(child.tag, str) else ""
+            if tag == "p":
+                inner: list[str] = []
+                place = len(out)
+                walk(child, inner)
+                if "".join(inner).strip():
+                    out.insert(place, "".join(inner))
+            elif tag == "t":
+                line.append("".join(child.itertext()))
+            elif tag in ("br", "lineBreak"):
+                line.append("\n")
+            elif tag == "tab":
+                line.append("\t")
+            elif tag != "Fallback":  # 워드가 글상자를 한 번 더 적어 두는 자리
+                walk(child, line)
+
+    walk(root, [])
+    return out
+
+
 def _extract_hwpx(path) -> str:
-    paragraphs = []
     with zipfile.ZipFile(path) as z:
-        sections = sorted(n for n in z.namelist() if n.startswith("Contents/section"))
-        for name in sections:
-            root = ElementTree.fromstring(z.read(name))
-            for p in root.iter():
-                if not p.tag.endswith("}p"):
-                    continue
-                text = "".join(t.text or "" for t in p.iter() if t.tag.endswith("}t"))
-                if text.strip():
-                    paragraphs.append(text)
-    return "\n".join(paragraphs)
+        sections = sorted((n for n in z.namelist() if re.fullmatch(r"Contents/section\d+\.xml", n)),
+                          key=lambda n: int(re.search(r"\d+", n).group()))
+        return "\n".join(line for name in sections for line in _paragraphs(ElementTree.fromstring(z.read(name))))
+
+
+def _extract_docx(path) -> str:
+    with zipfile.ZipFile(path) as z:
+        return "\n".join(_paragraphs(ElementTree.fromstring(z.read("word/document.xml"))))
 
 
 class _HtmlText(HTMLParser):
-    """테이블은 탭 구분 행으로, 나머지 텍스트는 그대로 수집한다."""
+    """표는 탭으로 나눈 줄로, 나머지 글은 나온 순서대로 모은다."""
 
     def __init__(self):
         super().__init__()
-        self.rows = []
+        self.lines = []
         self.row = None
         self.cell = None
-        self.loose = []
+        self.hidden = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag == "tr":
+        if tag in ("script", "style"):
+            self.hidden += 1
+        elif tag == "tr":
             self.row = []
         elif tag in ("td", "th"):
             self.cell = []
         elif tag == "br" and self.cell is not None:
-            self.cell.append("\n")
+            self.cell.append(" ")
 
     def handle_endtag(self, tag):
-        if tag in ("td", "th") and self.row is not None and self.cell is not None:
-            self.row.append("".join(self.cell).strip())
+        if tag in ("script", "style"):
+            self.hidden = max(0, self.hidden - 1)
+        elif tag in ("td", "th") and self.row is not None and self.cell is not None:
+            self.row.append("".join(self.cell).replace("\n", " ").strip())
             self.cell = None
         elif tag == "tr" and self.row:
-            self.rows.append(self.row)
+            self.lines.append("\t".join(self.row))
             self.row = None
 
     def handle_data(self, data):
+        if self.hidden:
+            return
         if self.cell is not None:
             self.cell.append(data)
         elif data.strip():
-            self.loose.append(data.strip())
+            self.lines.append(data.strip())
 
     def text(self) -> str:
-        parts = ["\t".join(cells).replace("\n", " ") for cells in self.rows]
-        if not parts:
-            parts = self.loose
-        return "\n".join(parts)
+        return "\n".join(self.lines)
 
 
 def _extract_html(path) -> str:
-    # utf-8-sig: BOM 붙은 파일(메모장 저장 등)도 조용히 텍스트 앞에 BOM을 남기지 않는다.
     parser = _HtmlText()
-    parser.feed(Path(path).read_text(encoding="utf-8-sig", errors="replace"))
+    parser.feed(_read_text(path))
     return parser.text()
 
 
@@ -140,7 +167,9 @@ def extract(path):
     if fmt == "xlsx":
         return fmt, _extract_xlsx(path)
     if fmt == "text":
-        return fmt, Path(path).read_text(encoding="utf-8-sig", errors="replace")
+        return fmt, _read_text(path)
+    if fmt == "docx":
+        return fmt, _extract_docx(path)
     raise UnsupportedFormatError(fmt)
 
 
@@ -166,4 +195,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from pseudonymize import run_cli
+    raise SystemExit(run_cli(main))

@@ -5,7 +5,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pseudonymize import build_review_bundle
-from verify_seteuk import verify_token_drafts
+from verify_seteuk import review_fingerprint, review_risks, verify_token_drafts
 
 
 PROFILE = {
@@ -115,7 +115,50 @@ def test_structured_unpaired_requires_and_accepts_review_result():
              "reason": "답안과 관찰메모에서 근거 미확인"},
         ],
     )
+    assert "SEMANTIC_REVIEW_UNSTAMPED" in issue_codes(report_for(value))  # 합치는 명령을 거치지 않음
+    value["의미검수지문"] = review_fingerprint(value)
     assert not any(code.startswith("SEMANTIC_REVIEW") for code in issue_codes(report_for(value)))
+    value["세특"] += " 끝까지 다듬음."
+    assert "SEMANTIC_REVIEW_STALE" in issue_codes(report_for(value))
+
+
+def risky(text, **updates):
+    pair = {"id": "P1", "출처": "답안", "세특": text, "원문": text}
+    return {"토큰": "S-AB12", "세특": text, "예외": False, "의미검수대상": False, "짝": [pair], "짝없음": [], **updates}
+
+
+def test_risky_draft_needs_review_even_when_the_writer_says_it_does_not():
+    value = risky("가상 활동에서 탁월한 통찰을 드러냄.")
+    assert "SEMANTIC_REVIEW_MISSING" in issue_codes(report_for(value))
+    first = verify_token_drafts({"classes": [{"name": "1반", "students": [value]}]}, PROFILE)
+    assert "REVIEW_NEEDED" in issue_codes(first) and not first["fail"]
+    calm = risky("가상 활동에서 자료를 견주어 정리함.")
+    assert not any(code.startswith("SEMANTIC") for code in issue_codes(report_for(calm)))
+
+
+def test_review_risks_are_specific():
+    def risks(text, **kwargs):
+        updates = kwargs.pop("updates", {})
+        return review_risks(risky(text, **updates), PROFILE, **kwargs)
+
+    assert risks("자료를 고르고 표로 정리함.", answer="자료를 골랐다") == []
+    assert risks("'최고의 하루'를 읽고 최고 기온을 견줌.") == []
+    assert risks("발표 능력이 크게 향상됨.") == ["성장·향상 서술"]
+    assert risks("자료 12개를 견줌.", answer="자료 12개를 모았다") == []
+    assert risks("자료 30개를 견줌.", answer="자료 12개를 모았다") == ["자료에 없는 숫자"]
+    assert risks("근거를 쓰는 솜씨가 우수함.", answer="", evaluation_known=True) == ["평가 자료가 없는 학생의 평가 표현"]
+    score = {"토큰": "S-AB12", "점수": 18, "요소점수": {"근거 활용": 5}}
+    scored = lambda quote: {"짝": [{"id": "P1", "출처": "채점표", "세특": "근거를 듦", "원문": quote}]}
+    for quote, expected in (("근거 활용 5점", []), ("총점 18", []), ("총점 25", ["채점표와 맞지 않는 근거"])):
+        assert risks("근거를 듦.", answer="", score=score, evaluation_known=True, updates=scored(quote)) == expected
+
+
+def test_restricted_terms_are_reported_not_blocked():
+    codes = issue_codes(report_for(risky("가상 활동에서 유튜브와 가상대학교 자료를 견줌.")))
+    assert "RESTRICTED_TERM" in codes
+    allowed = {**PROFILE, "기재확인어": {}, "기재확인패턴": []}
+    assert "RESTRICTED_TERM" not in issue_codes(
+        report_for(risky("가상 활동에서 유튜브 자료를 견줌."), allowed))
 
 
 def test_evaluation_element_and_source_are_checked():

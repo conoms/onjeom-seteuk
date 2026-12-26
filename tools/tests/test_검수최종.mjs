@@ -382,6 +382,37 @@ ok(T.REVIEW.isDirty() === false, "로드 직후에는 미저장 수정이 없다
   ok(T.REVIEW.isDirty() === false, "저장하면 미저장 수정이 풀린다");
 }
 
+// ── 저장 안내 — 남은 검수가 있으면 「검수 완료」를 권하지 않는다 ──────
+{
+  const b = BUNDLE();
+  b.students[1].짝없음 = [{ id: "N1", 세특: "깊이 탐구함" }];
+  T.REVIEW.load(b);
+  ok(T.REVIEW.savedNotice() === "저장 완료. 남은 검수: 미검수 3명, 미확인 1건", "남은 수를 알린다", T.REVIEW.savedNotice());
+  const d = T.REVIEW.getData();
+  T.REVIEW.approvePair(d.students[1], "N1");
+  d.students.forEach(s => { s.검수완료 = true; });
+  ok(T.REVIEW.savedNotice().includes("「검수 완료」"), "모두 마쳤을 때만 완료 입력을 안내한다", T.REVIEW.savedNotice());
+  d.students[0].검수완료 = false;
+  d.students[0].재작성요청 = { 방식: "전체", 지시: "다시" };
+  ok(T.REVIEW.savedNotice().includes("「검수 완료」"), "다시 쓰기를 맡긴 학생은 남은 검수로 세지 않는다");
+}
+
+// ── 관찰 메모 — 근거 자료에 함께 보이고 메모 근거가 그 자리에 이어진다 ──
+{
+  ok(T.REVIEW.pairSource({ 출처: "관찰 메모" }) === "메모" && T.REVIEW.pairSource({ 출처: "채점표" }) === "채점표"
+     && T.REVIEW.pairSource({}) === "답안", "출처에 따라 자료를 가른다");
+  const b = BUNDLE();
+  b.students[0].관찰메모 = "질문에 답하며 근거를 다시 듦";
+  b.students[0].짝 = [
+    { id: "P1", 출처: "관찰 메모", 세특: "성실히 참여함", 원문: "근거를 다시 듦" },
+    { id: "P2", 출처: "채점표", 세특: "가상 활동에서", 원문: "총점 18" }];
+  T.REVIEW.load(b);
+  const box = T.els.get("src-scroll").innerHTML;
+  ok(box.includes("관찰 메모") && box.includes('id="src-memo"') && /src-memo[\s\S]*<mark[^>]*>근거를 다시 듦/.test(box),
+     "메모와 연결된 구절을 표시한다", box);
+  ok(T.els.get("markfail").textContent === "", "메모와 채점표 근거를 연결 실패로 세지 않는다", T.els.get("markfail").textContent);
+}
+
 // ── 화면 문구는 이름표처럼 짧게 — 긴 설명은 교사가 읽지 않는다 ──────
 {
   const html = readFileSync(new URL("../검수템플릿.html", import.meta.url), "utf-8");

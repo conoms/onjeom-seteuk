@@ -171,6 +171,8 @@ main{grid-area:work;min-height:0;min-width:0;padding:0 16px 0 4px}
 .src-notes b{color:var(--alert);margin-right:8px}
 .unread{color:var(--alert)}
 .src-empty{padding:18px 26px;color:var(--soft)}
+.src-part{margin:14px 26px 0;font-size:inherit;font-weight:600;color:var(--soft)}
+.src-part + .prose{padding-top:2px}
 .edit-wrap{position:relative;padding:10px 26px 6px}
 #ghost,#editor{font-family:var(--sans);letter-spacing:normal;white-space:pre-wrap;word-break:keep-all;overflow-wrap:break-word;border:0;margin:0;padding:0;background:transparent}
 #editor{position:relative;z-index:1;display:block;width:100%;min-height:7em;resize:none;overflow:hidden;outline:0;caret-color:var(--ink)}
@@ -282,6 +284,7 @@ span.orphan.lit{background:var(--mark-on)}
   .side+.side{border-left:0;border-top:1px solid var(--line)}
   .cap,.under{padding-left:18px;padding-right:18px}
   .prose,.edit-wrap,.scan-scroll,.src-empty{padding-left:18px;padding-right:18px}
+  .src-part{margin-left:18px;margin-right:18px}
   #ghost{inset:10px 18px 6px}
   .scrolls{overflow:visible}
   #roster .scrolls{overflow-y:auto}
@@ -578,6 +581,13 @@ function numLabel(n) {
   return labels[Number(n)] || String(n || "");
 }
 
+/** 짝의 출처가 가리키는 자료. 채점표 근거는 화면에 원문이 없으므로 위치를 찾지 않는다. */
+function pairSource(p) {
+  const from = (p && p.출처) || "";
+  if (/관찰|메모|비고/.test(from)) return "메모";
+  return /채점|점수|평가|루브릭|등급/.test(from) ? "채점표" : "답안";
+}
+
 function planPairMarks(원문, 세특, 짝목록, 짝없음목록) {
   const src = 원문 || "", dst = 세특 || "";
   const 짝 = [], 짝없음 = []; let 실패 = 0;
@@ -802,7 +812,7 @@ const REVIEW = (() => {
         markLocalSaved();
         setAutosaveStatus("저장됨", "saved");
       }
-      if (showToast) toast("저장 완료. 대화창에 「검수 완료」 입력");
+      if (showToast) toast(savedNotice());
       return true;
     } catch (err) {
       if (seq === autosaveSeq) setAutosaveStatus("자동 저장 실패. 저장 단추를 누르세요.", "error");
@@ -994,6 +1004,18 @@ const REVIEW = (() => {
     }
     const 미검수 = data ? data.students.filter(s => !s.검수완료).length : 0;
     return { 승인대기, 재검수필요, 미검수 };
+  }
+
+  /** 아직 남은 일. 다시 쓰기를 맡긴 학생은 저장한 뒤 대화창에서 이어 가므로 세지 않는다. */
+  function remainingWork() {
+    const rest = (data ? data.students : []).filter(s => !s.재작성요청);
+    const unread = rest.filter(s => !s.검수완료).length;
+    const open = rest.reduce((n, s) => n + [...s.짝, ...s.짝없음].filter(p => needsApproval(s, p)).length, 0);
+    return [unread ? "미검수 " + unread + "명" : "", open ? "미확인 " + open + "건" : ""].filter(Boolean);
+  }
+  function savedNotice() {
+    const left = remainingWork();
+    return left.length ? "저장 완료. 남은 검수: " + left.join(", ") : "저장 완료. 대화창에 「검수 완료」 입력";
   }
 
   /* ── 명렬 필터 ── */
@@ -1198,15 +1220,21 @@ const REVIEW = (() => {
       + '<span class="meta">' + esc([s.학번, s.반, s.핵심소재].filter(Boolean).join(" · ")) + "</span>"
       + flagChips(s);
 
-    const srcItems = s.짝.map(p => ({ n: p.n, q: p.원문 }));
     const srcBox = $("src-scroll");
     let srcFail = 0;
     if (srcBox) {
-      if (s.원문) {
-        const mk = markupText(s.원문, srcItems);
-        srcFail = mk.실패;
-        srcBox.innerHTML = readingNotes(s) + '<div class="prose" id="src-prose">'
+      const memo = typeof s.관찰메모 === "string" ? s.관찰메모 : "";
+      const part = (text, items, id, title) => {
+        const mk = markupText(text, items.map(p => ({ n: p.n, q: p.원문 })));
+        srcFail += mk.실패;
+        return (title ? '<h3 class="src-part">' + title + "</h3>" : "") + '<div class="prose" id="' + id + '">'
           + mk.html.replace(/\[(?:\?|판독\s*불가)\]/g, '<span class="unread">$&</span>') + "</div>";
+      };
+      const fromMemo = p => !!memo && pairSource(p) === "메모";
+      if (s.원문 || memo) {
+        srcBox.innerHTML = readingNotes(s)
+          + (s.원문 ? part(s.원문, s.짝.filter(p => pairSource(p) !== "채점표" && !fromMemo(p)), "src-prose", memo ? "답안" : "") : "")
+          + (memo ? part(memo, s.짝.filter(fromMemo), "src-memo", "관찰 메모") : "");
         qsa("#src-scroll mark.ev").forEach(el => {
           el.tabIndex = 0;
           el.setAttribute("role", "button");
@@ -1354,7 +1382,7 @@ const REVIEW = (() => {
     for (const p of s.짝) {
       if (!needsApproval(s, p)) continue;
       const v = actionableSemanticFor(s, p.id);
-      add(checkCode(s, p, v), p, !!p.원문 && (s.원문 || "").includes(p.원문), v && v.reason);
+      add(checkCode(s, p, v), p, !!p.원문 && pairSource(p) !== "채점표" && ((s.원문 || "") + "\n" + (s.관찰메모 || "")).includes(p.원문), v && v.reason);
     }
     for (const o of s.짝없음) {
       if (o.상태 === "교사승인" || editedAway(s, o)) continue;
@@ -1653,7 +1681,7 @@ const REVIEW = (() => {
     if (total) left.push("미확인 " + total + "건");
     if (box) { box.hidden = !left.length; box.textContent = left.join(", "); }
     const guide = $("save-folder-guide"); if (guide) guide.hidden = state.localSaved;
-    const copy = $("btn-copy-done"); if (copy) copy.hidden = !state.localSaved;
+    const copy = $("btn-copy-done"); if (copy) copy.hidden = !state.localSaved || remainingWork().length > 0;
   }
 
   let saveReturnFocus = null;
@@ -1714,7 +1742,7 @@ const REVIEW = (() => {
       if (typeof dirResult === "string") {
         markAiSaved();
         markLocalSaved();
-        if (aiResult) aiResult.textContent = "저장 완료. 대화창에 「검수 완료」 입력";
+        if (aiResult) aiResult.textContent = savedNotice();
         return;
       }
       // 폴백(showDirectoryPicker 미지원 브라우저): 순서는 코드가 강제한다 — 고침 기록(무실명) 먼저, 검수본(실명) 다음.
@@ -1730,7 +1758,7 @@ const REVIEW = (() => {
         return;
       }
       markLocalSaved();
-      if (aiResult) aiResult.textContent = "저장 완료. 대화창에 「검수 완료」 입력";
+      if (aiResult) aiResult.textContent = savedNotice();
     } finally {
       if (saveBtn) saveBtn.disabled = false;
       renderSaveBox();
@@ -1920,7 +1948,7 @@ const REVIEW = (() => {
     load, buildOutputs, bannedHits, isDirty,
     canSaveLocal, markAiSaved, markLocalSaved,
     getData: () => data,
-    updatePairStates, approvePair, unresolvedCounts, warnKinds, refreshEditor,
+    updatePairStates, approvePair, unresolvedCounts, savedNotice, pairSource, warnKinds, refreshEditor,
     setPriorityOnly, setUndoneOnly, setQuery, visibleList,
     priorityLabel, needsApproval, requestSave, doSave,
     openStudent, requestFinish, setRewriteMode, clearRewriteRequest,

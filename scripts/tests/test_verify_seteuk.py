@@ -124,6 +124,15 @@ def make_drafts(text=GOOD_TEXT, exempt=False):
     }
 
 
+def reviewed_drafts():
+    """의미 검수까지 마친 초안. 저장할 때는 검수 결과가 있어야 한다."""
+    drafts = make_drafts()
+    drafts["classes"][0]["students"][0].update({
+        "짝없음": [], "짝": [{"id": "P1", "세특": GOOD_TEXT, "원문": "가상의 답안"}],
+        "의미검수": [{"pair_id": "P1", "verdict": "PASS"}]})
+    return drafts
+
+
 ROSTER = {"students": [{"학번": "10101", "이름": "김가상"}]}
 
 
@@ -203,7 +212,7 @@ def test_cli_success_path_saves(tmp_path):
     profile_path = tmp_path / "p.json"
     roster_path = tmp_path / "r.json"
     out = tmp_path / "out.xlsx"
-    drafts_path.write_text(json.dumps(make_drafts(), ensure_ascii=False), encoding="utf-8")
+    drafts_path.write_text(json.dumps(reviewed_drafts(), ensure_ascii=False), encoding="utf-8")
     profile_path.write_text(json.dumps(PROFILE, ensure_ascii=False), encoding="utf-8")
     roster_path.write_text(json.dumps(ROSTER, ensure_ascii=False), encoding="utf-8")
     script = str(Path(__file__).resolve().parents[1] / "verify_seteuk.py")
@@ -296,7 +305,7 @@ def test_xlsx_name_comes_from_activity(tmp_path):
 
 
 def test_cli_save_into_folder_uses_activity_name(tmp_path):
-    files = {"d": make_drafts(), "p": PROFILE, "r": ROSTER}
+    files = {"d": reviewed_drafts(), "p": PROFILE, "r": ROSTER}
     for key, value in files.items():
         (tmp_path / f"{key}.json").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
     script = str(Path(__file__).resolve().parents[1] / "verify_seteuk.py")
@@ -364,7 +373,7 @@ def test_cli_handles_bom_prefixed_json_inputs(tmp_path):
     profile_path = tmp_path / "p.json"
     roster_path = tmp_path / "r.json"
     out = tmp_path / "out.xlsx"
-    drafts_path.write_bytes(json.dumps(make_drafts(), ensure_ascii=False).encode("utf-8-sig"))
+    drafts_path.write_bytes(json.dumps(reviewed_drafts(), ensure_ascii=False).encode("utf-8-sig"))
     profile_path.write_bytes(json.dumps(PROFILE, ensure_ascii=False).encode("utf-8-sig"))
     roster_path.write_bytes(json.dumps(ROSTER, ensure_ascii=False).encode("utf-8-sig"))
     script = str(Path(__file__).resolve().parents[1] / "verify_seteuk.py")

@@ -48,13 +48,15 @@ posix_only = pytest.mark.skipif(
 def token_student(token, text=GOOD_TEXT, exempt=False):
     return {"토큰": token, "핵심소재": "가상의 책(작가)", "톤등급": "중",
             "세특": text, "비고": "", "예외": exempt,
-            "짝없음": V.split_sentences(text)}
+            "짝없음": [{"id": f"N{i}", "세특": s} for i, s in enumerate(V.split_sentences(text))]}
 
 
 def named_student(sid, name, text=GOOD_TEXT, exempt=False):
     return {"학번": sid, "이름": name, "핵심소재": "가상의 책(작가)", "톤등급": "중",
             "세특": text, "비고": "", "예외": exempt,
-            "짝없음": V.split_sentences(text)}
+            "짝없음": [{"id": f"N{i}", "세특": s} for i, s in enumerate(V.split_sentences(text))],
+            "의미검수": [{"pair_id": f"N{i}", "verdict": "REVIEW", "code": "NO_EVIDENCE", "reason": "근거 미확인"}
+                     for i, _ in enumerate(V.split_sentences(text))]}
 
 
 def wrap(students):

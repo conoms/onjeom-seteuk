@@ -493,33 +493,14 @@ def test_scan_id_in_narrative_ignores_unrelated_numbers():
     assert scan_id_in_narrative("101010번 자료를 읽고 2026년을 언급함.", ROSTER) == []
 
 
-from pseudonymize import save_mapping, load_mapping, destroy_mapping, detect_stale_mapping
+from pseudonymize import _write_json, load_mapping
 
 
 def test_save_and_load_mapping_roundtrip(tmp_path):
     mapping = issue_tokens(ROSTER, submitted_ids=["10101"])
     p = tmp_path / "매핑.json"
-    save_mapping(mapping, p)
+    _write_json(mapping, p)
     assert load_mapping(p)["map"] == mapping["map"]
-
-
-def test_destroy_mapping_removes_file(tmp_path):
-    p = tmp_path / "매핑.json"
-    save_mapping(issue_tokens(ROSTER, submitted_ids=["10101"]), p)
-    assert destroy_mapping(p) is True
-    assert not p.exists()
-    assert destroy_mapping(p) is False
-
-
-def test_detect_stale_mapping_finds_leftovers(tmp_path):
-    save_mapping(issue_tokens(ROSTER, submitted_ids=["10101"]), tmp_path / "매핑.json")
-    stale = detect_stale_mapping(tmp_path)
-    assert len(stale) == 1
-    assert stale[0].name == "매핑.json"
-
-
-def test_detect_stale_mapping_empty_when_clean(tmp_path):
-    assert detect_stale_mapping(tmp_path) == []
 
 
 def test_load_mapping_handles_bom(tmp_path):
@@ -547,13 +528,6 @@ def test_detect_stale_artifacts_finds_roster_memo_score_tokenbody(tmp_path):
 
     found = {p.name for p in detect_stale_artifacts(tmp_path)}
     assert found == {"매핑.json", "명렬.json", "관찰메모.json", "점수.json", "토큰본.json"}
-
-
-def test_detect_stale_mapping_alias_also_finds_roster():
-    """하위 호환: detect_stale_mapping도 명렬 등 확장된 대상을 함께 찾아야 한다."""
-    from pseudonymize import detect_stale_artifacts
-
-    assert detect_stale_mapping is detect_stale_artifacts
 
 
 # ---------------------------------------------------------------------------
@@ -604,65 +578,6 @@ def test_pseudonymize_spaced_id_pattern_does_not_corrupt_unrelated_numbers():
     assert "84일" in out
 
 
-def test_pseudonymize_given_name_without_surname_gets_owner_token():
-    """'하윤이는'처럼 인명 전용 접미(호칭 조사)가 붙어 성을 빼고 부르면
-    3자 이상 이름의 나머지(2자 이상)도 치환 대상이 되어야 한다(FIX B).
-    접미('이는')는 문장이 깨지지 않도록 치환 후에도 보존되어야 한다."""
-    roster = {"students": [{"학번": "30201", "이름": "김하윤"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30201"])
-    token = mapping["map"]["30201"]
-    out, warnings = pseudonymize_text("하윤이는 최선을 다했다.", roster, mapping, owner_id="30201")
-    assert token in out
-    assert "하윤" not in out
-    assert "이는" in out  # 접미 보존
-    assert out == f"{token}이는 최선을 다했다."
-    assert warnings
-
-
-def test_pseudonymize_given_name_with_vocative_suffix_replaced():
-    """'하윤아'(호격 조사)도 치환 대상이며 접미는 보존된다."""
-    roster = {"students": [{"학번": "30201", "이름": "김하윤"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30201"])
-    token = mapping["map"]["30201"]
-    out, _ = pseudonymize_text("하윤아, 발표 준비를 정말 잘했더라.", roster, mapping, owner_id="30201")
-    assert token in out
-    assert "하윤" not in out
-    assert out.startswith(f"{token}아")
-
-
-def test_pseudonymize_given_name_with_subject_particle_suffix_replaced():
-    """'하윤이가'(주격 조사)도 치환 대상이며 접미는 보존된다."""
-    roster = {"students": [{"학번": "30201", "이름": "김하윤"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30201"])
-    token = mapping["map"]["30201"]
-    out, _ = pseudonymize_text("하윤이가 발표를 맡았다.", roster, mapping, owner_id="30201")
-    assert token in out
-    assert "하윤" not in out
-    assert out.startswith(f"{token}이가")
-
-
-def test_pseudonymize_given_name_bare_without_honorific_suffix_not_replaced():
-    """실측(학생 답안 69,034자) 결과: 성 제외 이름이 맨몸으로 등장하면 시어·
-    일반어와 충돌 위험이 실재한다(예: 성 제외 이름이 '하늘'인 경우 '하늘을
-    우러러'). 인명 전용 접미가 없으면 건드리지 않는다 — 가상 인물로 재현."""
-    roster = {"students": [{"학번": "30401", "이름": "김하늘"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30401"])
-    text = "하늘을 우러러 한 점 부끄럼이 없기를 바라는 마음을 다뤘다."
-    out, warnings = pseudonymize_text(text, roster, mapping, owner_id="30401")
-    assert out == text
-    assert not warnings
-
-
-def test_pseudonymize_given_name_without_surname_becomes_neutral_for_non_owner():
-    roster = {"students": [{"학번": "30201", "이름": "김하윤"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30201"])
-    out, warnings = pseudonymize_text("하윤이는 최선을 다했다.", roster, mapping)  # owner_id 없음
-    assert "급우" in out
-    assert "하윤" not in out
-    assert "이는" in out  # 접미 보존
-    assert warnings
-
-
 def test_pseudonymize_replaces_longest_name_first_no_orphan_surname_char():
     """치환 순서가 뒤집혀 성 제외 이름을 먼저 치환하면 '김'+토큰 형태의 잔재가
     남는다 — 반드시 전체 이름(김하윤)을 먼저 치환해야 한다."""
@@ -685,28 +600,6 @@ def test_pseudonymize_two_char_name_without_surname_not_added_as_target():
     assert "봄봄(김유정)" in out
 
 
-DUP_GIVEN_NAME_ROSTER = {"students": [
-    {"학번": "30105", "이름": "김하윤"},
-    {"학번": "30110", "이름": "이하윤"},
-]}
-
-
-def test_pseudonymize_no_surname_duplicate_given_name_keeps_owner_classmate_split():
-    """동명이인(성 제외 이름이 같은 '하윤')이어도 owner_id에 따라 각자 자기
-    토큰만 받아야 한다(FIX B에도 오귀속 방지가 유지되어야 함)."""
-    mapping = issue_tokens(DUP_GIVEN_NAME_ROSTER, submitted_ids=["30105", "30110"])
-    token_a = mapping["map"]["30105"]
-    token_b = mapping["map"]["30110"]
-
-    out_a, _ = pseudonymize_text("하윤이는 성실하게 참여했다.", DUP_GIVEN_NAME_ROSTER, mapping, owner_id="30105")
-    out_b, _ = pseudonymize_text("하윤이는 꾸준히 노력했다.", DUP_GIVEN_NAME_ROSTER, mapping, owner_id="30110")
-
-    assert token_a in out_a
-    assert token_b not in out_a
-    assert token_b in out_b
-    assert token_a not in out_b
-
-
 # ---------------------------------------------------------------------------
 # scan_leak: 공백 낀 학번은 FAIL, 성 제외 이름은 WARN(FAIL 아님) — FIX A/B
 # ---------------------------------------------------------------------------
@@ -715,23 +608,6 @@ def test_scan_leak_flags_spaced_id_as_fail():
     roster = {"students": [{"학번": "30101", "이름": "김하윤"}]}
     issues = scan_leak("301 01 학생의 감상문", roster, scope="본문")
     assert ("FAIL", "ID_LEAK") in _codes(issues)
-
-
-def test_scan_leak_given_name_with_honorific_suffix_is_warn_even_in_structured_scope():
-    """인명 전용 접미(호칭 조사)가 붙은 성 제외 이름은 오탐 위험이 있으므로
-    구조 필드에서도 FAIL이 아니라 WARN이다."""
-    roster = {"students": [{"학번": "30101", "이름": "김하윤"}]}
-    issues = scan_leak("하윤아 함께 발표했다", roster, scope="구조")
-    assert ("WARN", "NAME_LEAK") in _codes(issues)
-    assert not any(lv == "FAIL" for lv, _ in _codes(issues))
-
-
-def test_scan_leak_given_name_bare_without_suffix_is_not_warned():
-    """실측 근거(맨몸 성 제외 이름 오탐 4건, 조사 동반 0건)에 따라 치환 조건과
-    검사 조건을 일치시킨다 — 맨몸 등장은 WARN도 내지 않는다."""
-    roster = {"students": [{"학번": "30401", "이름": "김하늘"}]}
-    issues = scan_leak("하늘을 우러러 다짐한다.", roster, scope="본문")
-    assert issues == []
 
 
 def test_destroy_artifacts_removes_all_and_returns_names_no_pii(tmp_path, capsys):
@@ -754,7 +630,7 @@ def test_destroy_artifacts_removes_all_and_returns_names_no_pii(tmp_path, capsys
     destroyed = destroy_artifacts(tmp_path)
     captured = capsys.readouterr()
 
-    assert set(destroyed) == {"매핑.json", "명렬.json", "관찰메모.json"}
+    assert {path.name for path in destroyed} == {"매핑.json", "명렬.json", "관찰메모.json"}
     assert not (tmp_path / "매핑.json").exists()
     assert not (tmp_path / "명렬.json").exists()
     assert not (tmp_path / "관찰메모.json").exists()
@@ -763,26 +639,32 @@ def test_destroy_artifacts_removes_all_and_returns_names_no_pii(tmp_path, capsys
     assert "10101" not in captured.out
 
 
-def test_given_name_with_ordinary_particles_is_hidden():
-    roster = {"students": [{"학번": "30201", "이름": "김하윤"}, {"학번": "30202", "이름": "이서준"}]}
-    mapping = issue_tokens(roster, submitted_ids=["30201"])
-    text = "하윤은 자료를 찾았고 서준과 나는 하윤에게는 표를, '서준'의 의견은 따로 적었다."
-    out, _ = pseudonymize_text(text, roster, mapping)
-    assert "하윤" not in out and "서준" not in out
-    assert "급우은 자료를" in out and "급우에게는" in out
-    assert scan_leak(out, roster, scope="본문") == []
-    assert scan_leak(text, roster, scope="본문")
+def test_given_name_without_surname_is_left_alone():
+    """성을 뺀 이름은 친구인지 유명인이나 낱말인지 알 수 없어 그대로 둔다."""
+    roster = {"students": [{"학번": "30401", "이름": "손흥민"}, {"학번": "30402", "이름": "박인수"},
+                           {"학번": "30403", "이름": "김하늘"}]}
+    mapping = issue_tokens(roster, submitted_ids=["30401"])
+    text = "흥민이 골을 넣었다. 인수를 분해하면 하늘을 우러러 하늘이가 보인다."
+    out, warnings = pseudonymize_text(text, roster, mapping, owner_id="30401")
+    assert out == text and not warnings
+    assert scan_leak(text, roster, scope="본문") == []
 
 
-def test_word_like_names_are_hidden_only_when_clearly_a_person():
-    from pseudonymize import ambiguous_given_names, ambiguous_pattern
-    roster = {"students": [{"학번": "30401", "이름": "이하늘"}, {"학번": "30402", "이름": "박지우"}]}
-    mapping = issue_tokens(roster, submitted_ids=[])
-    text = "하늘에게 물었다. 하늘이는 웃었다. 하늘을 보고 글씨를 지우고 지우개를 샀다."
-    out, _ = pseudonymize_text(text, roster, mapping)
-    assert out == "급우에게 물었다. 급우이는 웃었다. 하늘을 보고 글씨를 지우고 지우개를 샀다."
-    assert ambiguous_given_names(roster) == ["하늘", "지우"]
-    assert len(ambiguous_pattern("하늘").findall(out)) == 1
+def test_full_name_replacement_is_counted_without_the_name():
+    from pseudonymize import replaced_name_count
+    roster = {"students": [{"학번": "30401", "이름": "김가상"}, {"학번": "30402", "이름": "이견본"}]}
+    mapping = issue_tokens(roster, submitted_ids=["30401"])
+    out, warnings = pseudonymize_text("이견본과 이견본의 글을 김가상이 읽었다.", roster, mapping, owner_id="30401")
+    assert "견본" not in out and out.count("급우") == 2
+    assert replaced_name_count(warnings) == 2
+
+
+def test_suffix_marking_same_names_does_not_hide_the_name_from_masking():
+    roster = {"students": [{"학번": "30401", "이름": "김민재A"}, {"학번": "30402", "이름": "김민재(2)"}]}
+    mapping = issue_tokens(roster, submitted_ids=["30401"])
+    out, _ = pseudonymize_text("김민재는 썼다.", roster, mapping, owner_id="30401")
+    assert out == f"{mapping['map']['30401']}는 썼다."
+    assert scan_leak("김민재는 썼다.", roster, scope="본문")
 
 
 def test_spaced_names_do_not_break_neighbouring_words():

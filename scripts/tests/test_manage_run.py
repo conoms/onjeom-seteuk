@@ -26,6 +26,9 @@ def _run(*args):
     )
 
 
+CONTRACT = {"초점": "근거를 견주는 과정", "변별기준": "근거 활용 점수", "근거범위": "답안과 점수", "구조": "질문에서 결론으로"}
+
+
 @pytest.fixture(autouse=True)
 def _scores(tmp_path):
     """작성은 교사의 채점 결과가 있어야 시작된다. 시험마다 가상 점수를 둔다."""
@@ -50,7 +53,7 @@ def test_prepare_writes_only_each_workers_assigned_token_records(tmp_path):
         "워커1": {"소재": ["가상 소재 A"], "학생": ["S-0001", "S-0002"]},
         "워커2": {"소재": ["가상 소재 B"], "학생": ["S-0003"]},
     })
-    _write(contract, {"활동명": "가상 수행평가", "목표바이트": 700})
+    _write(contract, {**CONTRACT, "활동명": "가상 수행평가", "목표바이트": 700})
 
     result = _run(
         "prepare",
@@ -93,7 +96,7 @@ def test_status_returns_resume_summary_without_student_tokens(tmp_path):
         "묶음A": {"맥락키": "C-001", "학생": ["S-0001"]},
         "묶음B": {"맥락키": "C-002", "학생": ["S-0002"]},
     })
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     prepared = _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", out_dir,
@@ -129,7 +132,7 @@ def test_complete_verifies_artifact_and_resumes_only_remaining_group(tmp_path):
         "묶음A": {"맥락키": "C-001", "학생": ["S-0001"]},
         "묶음B": {"맥락키": "C-002", "학생": ["S-0002"]},
     })
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", out_dir,
@@ -166,7 +169,7 @@ def test_save_alias_records_batch_and_reports_student_progress(tmp_path):
         "B-001": {"맥락키": "C-001", "학생": ["S-0001"]},
         "B-002": {"맥락키": "C-002", "학생": ["S-0002"]},
     })
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run("prepare", "--activity", "가상 활동", "--source", source,
                 "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
                 "--state", state).returncode == 0
@@ -188,7 +191,7 @@ def test_packet_embeds_single_call_no_tool_generation_policy(tmp_path):
     state = tmp_path / "세특작성상태.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"B-001": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run("prepare", "--activity", "가상 활동", "--source", source,
                 "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
                 "--state", state).returncode == 0
@@ -208,7 +211,7 @@ def test_status_refuses_resume_when_original_source_changed(tmp_path):
     state = tmp_path / "세특실행상태.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -231,7 +234,7 @@ def test_finish_closes_only_fully_completed_run(tmp_path):
     final_artifact = tmp_path / "토큰초안_전체.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -267,7 +270,7 @@ def test_discover_finds_nonrecursive_resumable_state(tmp_path):
     state = tmp_path / "세특실행상태_가상.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -295,7 +298,7 @@ def test_fail_records_safe_code_and_keeps_group_resumable(tmp_path):
     state = tmp_path / "세특실행상태.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -322,7 +325,7 @@ def test_prepare_rejects_unknown_unassigned_and_twice_assigned_tokens(tmp_path):
         {"토큰": "S-0001", "본문": "가상 근거 1"},
         {"토큰": "S-0002", "본문": "가상 근거 2"},
     ]})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     cases = [
         ({"묶음A": {"맥락키": "C-001", "학생": ["S-9999"]}}, "PLAN_TOKEN_UNKNOWN"),
         ({"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}}, "PLAN_TOKEN_UNASSIGNED"),
@@ -354,7 +357,7 @@ def test_complete_rejects_artifact_with_wrong_token_set(tmp_path):
     artifact = tmp_path / "세특실행결과-01.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -383,7 +386,7 @@ def test_complete_rejects_packet_changed_after_prepare(tmp_path):
         {"토큰": "S-0002", "본문": "가상 근거 2"},
     ]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001", "S-0002"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -411,13 +414,13 @@ def test_discover_marks_changed_input_state_as_stale(tmp_path):
     state = tmp_path / "세특실행상태.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
         "--state", state,
     ).returncode == 0
-    _write(contract, {"활동명": "변경된 가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "변경된 가상 활동"})
 
     result = _run("discover", "--dir", tmp_path)
 
@@ -434,7 +437,7 @@ def test_prepare_requires_packets_in_same_activity_directory_as_state(tmp_path):
     contract = tmp_path / "생성계약.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
 
     result = _run(
         "prepare", "--activity", "가상 활동", "--source", source,
@@ -458,7 +461,7 @@ def test_prepare_allows_same_context_split_across_groups(tmp_path):
         "묶음A": {"맥락키": "C-001", "학생": ["S-0001"]},
         "묶음B": {"맥락키": "C-001", "학생": ["S-0002"]},
     })
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
 
     result = _run(
         "prepare", "--activity", "가상 활동", "--source", source,
@@ -511,7 +514,7 @@ def test_merge_restores_original_class_and_student_order(tmp_path):
         "B-001": {"batch_id": "B-001", "context_id": "C-001", "class_id": "1반", "학생": ["S-0001"]},
         "B-002": {"batch_id": "B-002", "context_id": "C-001", "class_id": "2반", "학생": ["S-0002"]},
     })
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run("prepare", "--activity", "가상 활동", "--source", source, "--plan", plan,
                 "--contract", contract, "--out-dir", tmp_path, "--state", state).returncode == 0
     _write(artifact1, {"students": [{"토큰": "S-0001", "class_id": "1반", "세특": "초안 1"}]})
@@ -552,7 +555,7 @@ def test_status_detects_completed_artifact_changed_after_checkpoint(tmp_path):
     artifact = tmp_path / "세특실행결과-01.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -580,7 +583,7 @@ def test_complete_rejects_artifact_outside_managed_activity_path(tmp_path):
     artifact = outside / "세특실행결과-01.json"
     _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
     _write(plan, {"묶음A": {"맥락키": "C-001", "학생": ["S-0001"]}})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run(
         "prepare", "--activity", "가상 활동", "--source", source,
         "--plan", plan, "--contract", contract, "--out-dir", tmp_path,
@@ -621,7 +624,7 @@ def _prepared(tmp_path, items):
     source, plan, contract, state = (tmp_path / name for name in (
         "토큰본.json", "배분.json", "생성계약.json", "세특작성상태.json"))
     _write(source, {"items": items})
-    _write(contract, {"활동명": "가상 활동"})
+    _write(contract, {**CONTRACT, "활동명": "가상 활동"})
     assert _run("plan", "--source", source, "--out", plan).returncode == 0
     return state, _run("prepare", "--activity", "가상 활동", "--source", source, "--plan", plan,
                        "--contract", contract, "--out-dir", tmp_path, "--state", state)
@@ -677,3 +680,47 @@ def test_merge_of_flat_source_returns_classes_the_verifier_can_read(tmp_path):
     classes = json.loads(merged.read_text(encoding="utf-8"))["classes"]
     assert [(c["name"], [s["토큰"] for s in c["students"]]) for c in classes] == [
         ("1-1", ["S-0001"]), ("1-2", ["S-0002"])]
+
+
+def test_prepare_needs_interview_answers_and_follows_the_profile(tmp_path):
+    source, plan, contract = (tmp_path / n for n in ("토큰본.json", "배분.json", "생성계약.json"))
+    state = tmp_path / "세특작성상태.json"
+    _write(source, {"items": [{"토큰": "S-0001", "본문": "가상 근거"}]})
+    _write(plan, {"B-001": {"맥락키": "C-001", "학생": ["S-0001"]}})
+    _write(tmp_path / "활동프로파일.json", {"문두": "가상 활동에서", "목표바이트": 600, "상한바이트": 700})
+
+    def prepare():
+        result = _run("prepare", "--activity", "가상 활동", "--source", source, "--plan", plan,
+                      "--contract", contract, "--out-dir", tmp_path, "--state", state)
+        return json.loads(result.stdout)
+
+    for empty in ({}, {**CONTRACT, "초점": " "}, {**CONTRACT, "구조": "미정"}):
+        _write(contract, empty)
+        assert prepare()["code"] == "CONTRACT_INCOMPLETE"
+    _write(contract, {**CONTRACT, "문두": "다른 활동에서"})
+    assert prepare()["code"] == "CONTRACT_PROFILE_MISMATCH"
+    assert not state.exists()
+    _write(contract, CONTRACT)
+    done = prepare()
+    assert "resume" in done, done
+    packet = json.loads((tmp_path / done["resume"]["next_packets"][0]).read_text(encoding="utf-8"))
+    assert packet["contract"]["문두"] == "가상 활동에서" and packet["contract"]["목표바이트"] == 600
+
+
+def test_merge_review_stamps_only_known_students(tmp_path):
+    drafts, review, out = (tmp_path / n for n in ("토큰초안_전체.json", "의미검수결과-01.json", "토큰초안_검수.json"))
+    _write(drafts, {"classes": [{"name": "1반", "students": [
+        {"토큰": "S-0001", "세특": "가", "짝": [], "짝없음": []}, {"토큰": "S-0002", "세특": "나"}]}]})
+
+    def merge(records, path=review):
+        _write(path, {"students": records})
+        return json.loads(_run("merge-review", "--drafts", drafts, "--review", path, "--out", out).stdout)
+
+    result = {"pair_id": "P1", "verdict": "REVIEW", "code": "LEAP", "reason": "비약"}
+    done = merge([{"토큰": "S-0001", "의미검수": [result]}])
+    assert (done["reviewed"], done["review"]) == (1, 1)
+    first, second = json.loads(out.read_text(encoding="utf-8"))["classes"][0]["students"]
+    assert first["의미검수"] == [result] and first["의미검수지문"] and "의미검수" not in second
+    assert merge([{"토큰": "S-9999", "의미검수": []}])["code"] == "REVIEW_TOKEN_UNKNOWN"
+    assert merge([{"토큰": "S-0001"}])["code"] == "REVIEW_RESULT_INVALID"
+    assert merge([], tmp_path / "결과.json")["code"] == "REVIEW_FILE_UNMANAGED"

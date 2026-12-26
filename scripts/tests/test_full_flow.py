@@ -64,17 +64,16 @@ class Activity:
                             for s in scan["sources"]]})
         assert result["ready"], result
         self.run("prepare_activity", "sync-roster", "--activity", self.root)
-        tokenized = json.loads(self.run("prepare_activity", "tokenize-answers", "--activity", self.root))
-        profile = read(self.work / "활동프로파일.json")
-        write(self.work / "활동프로파일.json", {**profile, "평가자료": "제안서 채점표"})
-        return tokenized
+        return json.loads(self.run("prepare_activity", "tokenize-answers", "--activity", self.root))
 
-    def tokenize_score(self, column):
-        return self.run("prepare_activity", "tokenize-score", "--activity", self.root, "--column", column)
+    def tokenize_score(self, column, option="--column", code=0):
+        return self.run("prepare_activity", "tokenize-score", "--activity", self.root, option, column, code=code)
 
     def plan(self):
         self.run("manage_run", "plan", "--source", self.work / "토큰본.json", "--out", self.work / "배분.json")
-        write(self.work / "생성계약.json", {"문두": OPENING, "목표바이트": 300})
+        write(self.work / "생성계약.json", {
+            "초점": "문제를 정하고 자료를 견준 과정", "변별기준": "총점", "근거범위": "답안과 총점",
+            "구조": "관찰에서 제안으로"})
 
     def prepare_groups(self, code=0):
         return json.loads(self.run(
@@ -94,9 +93,21 @@ class Activity:
         self.run("manage_run", "merge", "--state", self.state, "--out", merged)
         return merged
 
-    def verify_tokens(self, merged, code=0):
+    def verify_tokens(self, merged, *extra, code=0):
         return self.run("verify_seteuk", merged, "--profile", self.work / "활동프로파일.json",
-                        "--sources", self.work / "토큰본.json", code=code)
+                        "--sources", self.work / "토큰본.json", *extra, code=code)
+
+    def semantic_review(self, merged):
+        """모든 짝과 짝없음에 의미 검수 결과를 하나씩 붙여 합친다."""
+        students = [{"토큰": s["토큰"], "의미검수": [
+            {"pair_id": p["id"], "verdict": "PASS", "code": None, "reason": None} for p in s["짝"]] + [
+            {"pair_id": n["id"], "verdict": "REVIEW", "code": "NO_EVIDENCE", "reason": "답안에서 확인되지 않음"}
+            for n in s["짝없음"]]} for c in read(merged)["classes"] for s in c["students"]]
+        result = write(self.work / "의미검수결과-01.json", {"students": students})
+        out = self.work / "토큰초안_검수.json"
+        self.run("manage_run", "merge-review", "--drafts", merged, "--review", result, "--out", out)
+        self.verify_tokens(out, "--require-semantic-review")
+        return out
 
     def finalize(self, merged, code=0):
         return self.run("pseudonymize", "finalize", merged, "--roster", self.work / "명렬.json",
@@ -154,7 +165,7 @@ def test_practice_activity_runs_from_preparation_to_final_and_destroy(tmp_path):
     root = tmp_path / "제안서"
     shutil.copytree(EXAMPLE, root)
     act = Activity(root, roster_of(root / "제안서 채점표.xlsx"))
-    (root / "보고서 점수.csv").write_text("x", encoding="utf-8")
+    (root / "보고서 점수.ods").write_text("x", encoding="utf-8")
     assert "읽지 못하는 형식의 파일 1개" in act.run("prepare_activity", "scan", "--activity", root)
     act.prepare()
     act.tokenize_score("합계(25)")
@@ -165,7 +176,10 @@ def test_practice_activity_runs_from_preparation_to_final_and_destroy(tmp_path):
     assert len(items) == 7 and all(isinstance(item["점수"], (int, float)) for item in items)
 
     merged = act.save_groups(draft_from)
-    act.verify_tokens(merged)
+    # 모델은 의미검수대상이 아니라고 적었지만, 근거 없는 구절이 있으므로 검수 없이는 넘어가지 못한다.
+    assert "REVIEW_NEEDED" in act.verify_tokens(merged)
+    assert "SEMANTIC_REVIEW_MISSING" in act.finalize(merged, code=1)
+    merged = act.semantic_review(merged)
     act.finalize(merged)
     assert "저장 완료" in act.save_draft(8)  # 7명 작성, 1명 미제출
     act.run("manage_run", "finish", "--state", act.state, "--artifact", merged)
@@ -182,11 +196,18 @@ def test_practice_activity_runs_from_preparation_to_final_and_destroy(tmp_path):
     act.export_final(code=1)
     assert not final.exists()
 
+    # 학생이 빠진 검수본은 교사가 확정한다고 했어도 저장하지 않는다.
+    reviewed, _ = reviewed_from(bundle)
+    reviewed["classes"][0]["students"].pop()
+    write(act.out / "검수본(실명·보관용).json", reviewed)
+    assert "1명이 검수본에 없습니다" in act.export_final("--teacher-confirmed", code=1)
+    assert not final.exists()
+
     reviewed, diff = reviewed_from(bundle)
     write(act.out / "검수본(실명·보관용).json", reviewed)
     write(act.out / "검수diff(AI용).json", diff)
     act.run("pseudonymize", "check-review-diff", act.out / "검수diff(AI용).json", "--roster", act.work / "명렬.json")
-    act.export_final()
+    assert "7명(명단 8명)" in act.export_final()
     assert sum(ws.max_row - 1 for ws in load_workbook(final)) == 7
 
     act.run("pseudonymize", "destroy", "--dir", root, "--yes")
@@ -207,14 +228,15 @@ ROWS = {
 def two_classes(tmp_path):
     root = tmp_path / "빗물"
     root.mkdir()
-    for kind, header, pick in (("답안", "답안", 2), ("채점표", "총점", 3)):
+    for kind, headers in (("답안", ("답안",)), ("채점표", ("총점", "등급", "내용", "표현", "관찰 메모"))):
         wb = Workbook()
         wb.remove(wb.active)
         for label, rows in ROWS.items():
             ws = wb.create_sheet(label)
-            ws.append(["학번", "이름", header])
-            for row in rows:
-                ws.append([row[0], row[1], row[pick]])
+            ws.append(["학번", "이름", *headers])
+            for sid, name, answer, total in rows:
+                ws.append([sid, name, answer] if kind == "답안" else [
+                    sid, name, total, "A" if total >= 18 else "B", total - 8, 8, "발표에서 질문에 답함"])
         wb.save(root / f"빗물 {kind}.xlsx")
     act = Activity(root, {row[0]: row[1] for rows in ROWS.values() for row in rows})
     act.tokenized = act.prepare()
@@ -223,14 +245,11 @@ def two_classes(tmp_path):
 
 def test_two_classes_stay_apart_and_names_stay_hidden(two_classes):
     act = two_classes
-    assert act.tokenized["이름확인필요"] == 1  # 하늘
+    assert act.tokenized["급우로바꾼이름"] == 1  # 다른 학생의 성까지 쓴 이름
     text = json.dumps(read(act.work / "토큰본.json"), ensure_ascii=False)
     act.assert_anonymous(text)
-    assert "급우과 함께" in text  # 성을 빼고 부른 이름
-    page = json.loads(act.run("prepare_activity", "check-names", "--activity", act.root))["확인화면"]
-    assert "하늘" in Path(page).read_text(encoding="utf-8")
-    assert json.loads(act.run("prepare_activity", "check-names", "--activity", act.root, "--hide", "1"))["가린횟수"] == 1
-    assert "하늘" not in (act.work / "토큰본.json").read_text(encoding="utf-8") and not Path(page).exists()
+    assert "급우은 통이 작다고" in text
+    assert "가상과 함께" in text and "하늘을 보며" in text  # 성을 뺀 이름과 낱말은 그대로 둔다
 
     act.tokenize_score("총점")
     act.plan()
@@ -238,9 +257,11 @@ def test_two_classes_stay_apart_and_names_stay_hidden(two_classes):
     merged = act.save_groups(draft_from)
     classes = read(merged)["classes"]
     assert [len(c["students"]) for c in classes] == [2, 2]
-    act.verify_tokens(merged)
+    act.run("prepare_activity", "tokenize-memo", "--activity", act.root, "--column", "관찰 메모")
+    merged = act.semantic_review(merged)
     act.finalize(merged)
     act.save_draft(4)
+    assert all(s["관찰메모"] == "발표에서 질문에 답함" for s in act.review_bundle()["students"])
     book = load_workbook(act.out / "제안서 쓰기 세특 초안.xlsx")
     listed = [[str(row[0]) for row in ws.iter_rows(min_row=2, values_only=True)] for ws in book]
     assert listed == [[row[0] for row in rows] for rows in ROWS.values()]
@@ -249,10 +270,14 @@ def test_two_classes_stay_apart_and_names_stay_hidden(two_classes):
 def test_flow_stops_without_scores_and_without_evidence(two_classes):
     act = two_classes
     act.plan()
+    contract = read(act.work / "생성계약.json")
     assert act.prepare_groups(code=2)["code"] == "EVALUATION_DATA_MISSING"
     assert not act.state.exists()
 
     act.tokenize_score("총점")
+    write(act.work / "생성계약.json", {})
+    assert act.prepare_groups(code=2)["code"] == "CONTRACT_INCOMPLETE"
+    write(act.work / "생성계약.json", contract)
     act.prepare_groups()
 
     def careless(item):
@@ -264,3 +289,29 @@ def test_flow_stops_without_scores_and_without_evidence(two_classes):
     assert "UNPAIRED_SENTENCE" in act.verify_tokens(merged, code=1)
     assert "UNPAIRED_SENTENCE" in act.finalize(merged, code=1)
     assert not (act.work / "실명초안.json").exists()
+
+
+def test_grade_and_sum_columns_reach_the_writer(two_classes):
+    act = two_classes
+    act.tokenize_score("등급", option="--grade-column")
+    assert {item["등급"] for item in read(act.work / "점수.json")["items"]} == {"A", "B"}
+    act.tokenize_score("E:F", option="--sum-columns")
+    assert sorted(item["점수"] for item in read(act.work / "점수.json")["items"]) == [12, 15, 18, 20]
+    act.plan()
+    assert act.prepare_groups()["students_without_evaluation"] == 0
+
+
+def test_errors_never_print_student_file_names(tmp_path):
+    """읽을 수 없는 파일의 오류 문구에 학번과 이름이 든 파일 이름이 나오지 않는다."""
+    act = Activity(tmp_path, {"10101": "김하늘"})
+    broken = tmp_path / "10101_김하늘.xlsx"
+    broken.write_bytes(b"PK\x03\x04 broken")
+    for script, *args in (("pseudonymize", "roster", broken, "--out", tmp_path / "명렬.json"),
+                          ("pseudonymize", "score", broken, "--roster", broken, "--mapping", broken, "--out", "x.json"),
+                          ("pseudonymize", "finalize", tmp_path / "10101_김하늘.json", "--roster", broken,
+                           "--mapping", broken, "--out", "x.json"),
+                          ("extract_sources", broken), ("verify_seteuk", broken, "--profile", broken)):
+        proc = subprocess.run([sys.executable, str(SCRIPTS / f"{script}.py"), *map(str, args)],
+                              capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
+        assert proc.returncode != 0, script
+        act.assert_anonymous(proc.stdout + proc.stderr)

@@ -17,6 +17,15 @@ DEFAULT_RULES = {
     "금지어휘": ["단순히", "또한", "이를 통해", "바탕으로", "무엇보다", "단순한", "넘어"],
     "이는_경계검사": True,
     "금지문자패턴": "[·\\-<>\"“”‘’*※①-⑳#&@]",
+    "기재확인어": {
+        "챗GPT": "생성형 인공지능", "ChatGPT": "생성형 인공지능", "제미나이": "생성형 인공지능",
+        "유튜브": "온라인 영상 자료", "넷플릭스": "온라인 영상 자료", "네이버": "포털 사이트",
+        "구글": "포털 사이트", "카카오톡": "메신저", "인스타그램": "사회 관계망 서비스",
+        "페이스북": "사회 관계망 서비스", "틱톡": "사회 관계망 서비스",
+    },
+    "기재확인패턴": ["[가-힣]{2,}대학교", "토익|토플|텝스|한국사능력검정", "경시대회|올림피아드",
+               "최우수상|우수상|장려상|금상(?!첨화)|(?:은상|동상|대상)을? ?수상", "모의고사|모의평가",
+               "장학금|장학생|자격증|특허|논문을? ?(?:투고|등재|발표)"],
     "목표바이트": 700,
     "상한바이트": 760,
 }
@@ -100,6 +109,24 @@ def byte_limit(profile: dict) -> int:
     return int(DEFAULT_RULES["상한바이트"])
 
 
+def restricted_terms(text: str, rules: dict, profile: dict | None = None) -> list[str]:
+    """학교생활기록부에 적을 수 있는지 확인이 필요한 말(상호, 대학 이름, 교외 수상 등)을 찾는다.
+
+    문맥에 따라 써도 되는 말이 있어 막지 않고 알리기만 한다. 활동프로파일이 같은
+    이름의 키를 가지면 그 활동에서는 그 값을 쓴다.
+    """
+    rules = {**rules, **{k: v for k, v in (profile or {}).items() if k in ("기재확인어", "기재확인패턴")}}
+    found = []
+    words = rules.get("기재확인어") or {}
+    for word in words:
+        if word in text:
+            better = words[word] if isinstance(words, dict) else ""
+            found.append(f"'{word}'" + (f"(예: {better})" if better else ""))
+    for pattern in rules.get("기재확인패턴") or []:
+        found += [f"'{match.group()}'" for match in re.finditer(pattern, text)]
+    return list(dict.fromkeys(found))
+
+
 def check_text(text: str, profile: dict, exempt: bool = False, rules: dict | None = None):
     """단일 세특 본문을 검사한다. 반환: (utf8 바이트수, [(레벨, 코드, 메시지)])."""
     if rules is None:
@@ -129,6 +156,11 @@ def check_text(text: str, profile: dict, exempt: bool = False, rules: dict | Non
     if match:
         issues.append(("FAIL", "BANNED_CHAR", f"금지 특수문자 '{match.group()}' 포함"))
 
+    terms = restricted_terms(scanned, rules, profile)
+    if terms:
+        issues.append(("WARN", "RESTRICTED_TERM",
+                       f"기재할 수 있는지 확인할 말: {', '.join(terms)}"))
+
     # 바이트 한도 및 문두 검사
     limit = byte_limit(profile)
     target = int(profile.get("목표바이트", 700))
@@ -149,9 +181,15 @@ def find_name_intrusions(text: str, names: list[str]) -> list[str]:
 
     두 글자 이름은 낱말로 떨어져 있을 때만 센다('이수'가 '이수하다'에 걸리지 않게).
     """
-    from pseudonymize import standalone_name_pattern
-    return [name for name in names if name and (
-        standalone_name_pattern(name).search(text) if len(name) == 2 else name in text)]
+    from pseudonymize import _found, _full_name_patterns, base_name, clean_text, standalone_name_pattern
+    text = clean_text(text)
+    found = []
+    for name in filter(None, names):
+        base = base_name(name)
+        patterns = (standalone_name_pattern(base),) if len(base) == 2 else _full_name_patterns(name)
+        if _found(text, patterns):
+            found.append(base)
+    return found
 
 
 def name_issues(text: str, names: list[str]) -> list[tuple[str, str, str]]:
@@ -289,7 +327,112 @@ def _structured_review_targets(student: dict) -> list[dict]:
     return targets
 
 
-def validate_semantic_review(student: dict, require_complete: bool = False) -> list[tuple[str, str, str]]:
+STRONG_PRAISE = re.compile(
+    r"탁월|뛰어[나난남]|독보|압도적|완벽|비범|천재|타의 추종|최고(?!\s*(?:기온|온도|점|값|치|속도|기록|높이|차))")
+GROWTH_CLAIM = re.compile(r"성장(?:함|하|한|을|이 )|향상|발전(?:함|하|한|된|시[키킨킴])|나아[지진짐]")
+ANY_PRAISE = re.compile(r"우수|훌륭|돋보|인상적|뛰어[나난남]|탁월")
+
+
+def _score_text(score: dict | None) -> str:
+    """점수 항목 하나를 대조용 문자열로 편다(요소 이름, 점수, 등급)."""
+    def walk(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield str(key)
+                yield from walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from walk(item)
+        elif value not in (None, ""):
+            yield str(value)
+    return " ".join(walk({k: v for k, v in (score or {}).items() if k != "토큰"}))
+
+
+def _band_name(score: dict | None, profile: dict | None) -> str | None:
+    """활동프로파일의 총점구간으로 정해지는 수준 이름. manage_run.py가 묶음에 붙이는 값과 같다."""
+    structure = (profile or {}).get("평가구조")
+    bands = structure.get("총점구간") if isinstance(structure, dict) else None
+    total = (score or {}).get("점수")
+    if not isinstance(bands, dict) or isinstance(total, bool) or not isinstance(total, (int, float)):
+        return None
+    reached = [(low, name) for name, low in bands.items()
+               if isinstance(low, (int, float)) and not isinstance(low, bool) and low <= total]
+    return max(reached)[1] if reached else None
+
+
+def _numbers(text: str) -> set[str]:
+    return {number.rstrip("0").rstrip(".") if "." in number else number
+            for number in re.findall(r"\d+(?:\.\d+)?", str(text or "").replace(",", ""))}
+
+
+def review_risks(student: dict, profile: dict | None = None, answer: str | None = None,
+                 memo: str | None = None, score: dict | None = None,
+                 evaluation_known: bool = False) -> list[str]:
+    """의미 검수가 필요한 이유를 규칙으로 가려낸다.
+
+    작성한 모델이 스스로 붙이는 `의미검수대상`만 믿으면 과장된 문장이 검수 없이
+    지나간다. 여기서 이유가 하나라도 나오면 표시와 관계없이 의미 검수를 요구한다.
+    answer가 None이면 자료를 받지 못한 것이므로 숫자를 견주지 않는다.
+    evaluation_known은 점수나 메모 파일을 읽었다는 뜻이다.
+    """
+    text = str(student.get("세특") or "")
+    opening = str((profile or {}).get("문두") or "")
+    if opening and text.startswith(opening):
+        text = text[len(opening):]
+    plain = BORROW_QUOTED.sub(" ", text)
+    risks = []
+    if STRONG_PRAISE.search(plain):
+        risks.append("강한 평가 표현")
+    if GROWTH_CLAIM.search(plain):
+        risks.append("성장·향상 서술")
+    if evaluation_known and not score and not memo and ANY_PRAISE.search(plain):
+        risks.append("평가 자료가 없는 학생의 평가 표현")
+    if student.get("예외"):
+        return risks
+    if student.get("짝없음"):
+        risks.append("근거를 찾지 못한 구절")
+    if answer is not None:
+        known = _numbers(" ".join((answer, memo or "", _score_text(score))))
+        if _numbers(text) - known:
+            risks.append("자료에 없는 숫자")
+    if evaluation_known:
+        recorded = _score_text(score)
+        words = set(re.findall(r"[가-힣A-Za-z]{2,}", recorded)) - {"점수", "등급", "요소점수", "수준"}
+        words |= {str(value) for value in ((score or {}).get("등급"), _band_name(score, profile)) if value}
+        for pair in student.get("짝") if isinstance(student.get("짝"), list) else []:
+            if not isinstance(pair, dict) or MEMO_SOURCE.search(str(pair.get("출처") or "")) \
+                    or not EVALUATION_SOURCE.search(str(pair.get("출처") or "")):
+                continue
+            quoted = str(pair.get("원문") or "")
+            if not (_numbers(quoted) & _numbers(recorded) or any(word in quoted for word in words)):
+                risks.append("채점표와 맞지 않는 근거")
+                break
+    return risks
+
+
+def review_fingerprint(student: dict) -> str:
+    """의미 검수가 본 내용(세특, 짝, 짝없음)의 지문. 검수 뒤에 고친 초안을 가려낸다."""
+    import hashlib
+    seen = [student.get("세특"), student.get("짝") or [], student.get("짝없음") or []]
+    return hashlib.sha256(json.dumps(seen, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def validate_review_freshness(student: dict, required: bool) -> list[tuple[str, str, str]]:
+    """의미 검수를 마친 뒤 세특이나 짝이 바뀌었으면 막는다. 토큰 단계에서만 쓴다."""
+    stamp = student.get("의미검수지문")
+    if stamp is None:
+        if not required or not student.get("의미검수"):
+            return []  # 결과가 없는 경우는 SEMANTIC_REVIEW_MISSING이 막는다
+        return [("FAIL", "SEMANTIC_REVIEW_UNSTAMPED",
+                 "의미 검수 결과를 manage_run.py merge-review로 합치지 않았습니다")]
+    if stamp != review_fingerprint(student):
+        return [("FAIL", "SEMANTIC_REVIEW_STALE",
+                 "의미 검수 뒤에 세특이나 짝이 바뀌었습니다. 이 학생만 다시 검수하세요")]
+    return []
+
+
+def validate_semantic_review(student: dict, require_complete: bool = False,
+                             risks: list[str] | None = None) -> list[tuple[str, str, str]]:
     """신규 짝/의미검수의 전칭·유일성 계약을 검증한다.
 
     id 없는 {n,세특,원문} 짝만 있고 의미검수 키도 없는 구계약은 검사하지
@@ -297,7 +440,8 @@ def validate_semantic_review(student: dict, require_complete: bool = False) -> l
     """
     # 신규 산출물은 위험 대상만 비용이 큰 의미 검수를 필수로 한다.
     # 표시가 없는 구형 산출물은 전체 검수를 요구해 하위 호환한다.
-    if student.get("의미검수대상") is False:
+    # 작성 모델이 대상이 아니라고 적었어도 규칙으로 찾은 위험이 있으면 검수한다.
+    if student.get("의미검수대상") is False and not risks:
         require_complete = False
     pairs = student.get("짝", [])
     structured = _structured_review_targets(student)
@@ -305,6 +449,10 @@ def validate_semantic_review(student: dict, require_complete: bool = False) -> l
     if not review_present and not require_complete:
         return []
     if not structured and not review_present:
+        if risks:
+            return [("FAIL", "SEMANTIC_REVIEW_MISSING",
+                     f"의미 검수가 필요하지만({', '.join(risks)}) 검수할 짝 id가 없습니다. "
+                     "짝에 id를 붙이거나 표현을 근거에 맞게 고치세요")]
         return []
 
     issues: list[tuple[str, str, str]] = []
@@ -374,7 +522,8 @@ def validate_semantic_review(student: dict, require_complete: bool = False) -> l
         count = counts.get(pair_id, 0)
         if count == 0:
             issues.append(("FAIL", "SEMANTIC_REVIEW_MISSING",
-                           "구조화 짝 id의 의미검수 결과가 누락되었습니다"))
+                           "구조화 짝 id의 의미검수 결과가 누락되었습니다"
+                           + (f"(검수 이유: {', '.join(risks)})" if risks else "")))
         elif count > 1:
             issues.append(("FAIL", "SEMANTIC_REVIEW_DUPLICATE",
                            "한 짝 id에 의미검수 결과가 중복되었습니다"))
@@ -423,9 +572,11 @@ def validate_evaluation_contract(student: dict, profile: dict) -> list[tuple[str
     if "평가구조" not in profile:
         return []
     structure = profile.get("평가구조", {})
-    status = structure.get("상태", "")
+    status = str(structure.get("상태") or "") if isinstance(structure, dict) else ""
     if "총점" in status or "등급만" in status:
         return []
+    if isinstance(structure, dict) and structure.get("총점구간") and not structure.get("평가요소"):
+        return []  # 평가요소 없이 총점 구간만 정한 활동
     elements, sources, errors = _evaluation_schema(profile)
     issues = [("FAIL", "EVALUATION_STRUCTURE", error) for error in errors]
     if errors:
@@ -556,7 +707,8 @@ def verify_drafts(drafts: dict, profile: dict, roster: dict | None = None,
             exempt = bool(student.get("예외", False))
             nbytes, issues = check_text(text, profile, exempt=exempt)
             issues += validate_semantic_review(
-                student, require_complete=require_semantic_review
+                student, require_complete=require_semantic_review,
+                risks=review_risks(student, profile),
             )
             issues += validate_evaluation_contract(student, profile)
             if require_pairs:
@@ -651,7 +803,8 @@ def detect_stage(drafts: dict) -> str:
 def verify_token_drafts(drafts: dict, profile: dict,
                         sources: dict[str, str] | None = None,
                         require_semantic_review: bool = False,
-                        memos: dict[str, str] | None = None) -> dict:
+                        memos: dict[str, str] | None = None,
+                        scores: dict[str, dict] | None = None) -> dict:
     """토큰 초안(§6)을 검사한다. 식별자가 토큰뿐이라 stdout에 그대로 찍어도 안전하다.
 
     단, "토큰뿐"은 값이 정말 토큰(S-XXXX)일 때만 참이다. detect_stage는 키의
@@ -700,9 +853,19 @@ def verify_token_drafts(drafts: dict, profile: dict,
             exempt = bool(student.get("예외", False))
             nbytes, issues = check_text(text, profile, exempt=exempt)
             issues = pre.get((ci, si), []) + issues
-            issues += validate_semantic_review(
-                student, require_complete=require_semantic_review
+            risks = review_risks(
+                student, profile,
+                answer=None if sources is None else sources.get(token, ""),
+                memo=(memos or {}).get(token), score=(scores or {}).get(token),
+                evaluation_known=scores is not None or memos is not None,
             )
+            issues += validate_semantic_review(
+                student, require_complete=require_semantic_review, risks=risks
+            )
+            issues += validate_review_freshness(
+                student, required=bool(risks) or student.get("의미검수대상") is True)
+            if risks and not student.get("의미검수") and not require_semantic_review:
+                issues.append(("WARN", "REVIEW_NEEDED", f"의미 검수 필요: {', '.join(risks)}"))
             issues += validate_evaluation_contract(student, profile)
             if (ci, si) not in invalid:
                 issues += validate_pair_spans(
@@ -834,6 +997,24 @@ def _texts_by_token(path, keys: tuple[str, ...]) -> dict[str, str]:
     return {token: "\n\n".join(texts) for token, texts in parts.items()}
 
 
+def load_scores(path) -> dict[str, dict]:
+    """점수.json을 토큰별 항목으로 읽는다."""
+    with open(path, encoding="utf-8-sig") as f:
+        data = json.load(f)
+    return {str(item.get("토큰", "")): item for item in data.get("items", []) if isinstance(item, dict)}
+
+
+def _has_evaluation_files(work: Path) -> bool:
+    """작업 폴더에 토큰화한 점수나 관찰 메모가 한 건이라도 있는지 본다."""
+    for name in ("점수.json", "관찰메모.json"):
+        try:
+            if json.loads((work / name).read_text(encoding="utf-8-sig")).get("items"):
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
+
+
 def main(argv=None) -> int:
     import argparse
     import json
@@ -903,10 +1084,11 @@ def main(argv=None) -> int:
         print("저장 거부: --roster 명렬.json 이 필요합니다. 명렬 없이는 학번 잔존·오귀속·미제출자 검사를 할 수 없어 저장하지 않습니다.")
         return 1
 
-    evaluated = str(profile.get("평가자료") or "").strip() not in NO_EVALUATION
+    evaluated = (str(profile.get("평가자료") or "").strip() not in NO_EVALUATION
+                 or _has_evaluation_files(Path(args.profile).parent))
     if "평가구조" not in profile and not evaluated:
         print("차단: 교사의 평가 자료(채점표, 루브릭 점수, 관찰 기록 등)가 확인되지 않았습니다.")
-        print("이 도구는 평가를 대신하지 않습니다. 채점을 먼저 완료하고 활동프로파일의 평가자료 항목에 출처를 기록하세요.")
+        print("이 도구는 평가를 대신하지 않습니다. 채점을 먼저 완료하고 tokenize-score나 tokenize-memo로 점수나 관찰 메모를 연결하세요.")
         return 1
 
     if stage == "token":
@@ -915,11 +1097,16 @@ def main(argv=None) -> int:
             sources = _texts_by_token(args.sources, ("제목", "본문"))
         else:
             print("원문 차용·짝 원문 대조 생략(--sources 토큰본.json 미지정)")
-        memos = _texts_by_token(args.memos, ("메모",)) if args.memos else None
+        # 점수와 관찰 메모는 토큰본과 같은 폴더에 있으면 따로 적지 않아도 함께 견준다.
+        beside = Path(args.sources).parent if args.sources else None
+        memo_path = args.memos or (beside and (beside / "관찰메모.json"))
+        memos = _texts_by_token(memo_path, ("메모",)) if memo_path and Path(memo_path).is_file() else None
+        score_path = beside and (beside / "점수.json")
+        scores = load_scores(score_path) if score_path and score_path.is_file() else None
         report = verify_token_drafts(
             drafts, profile, sources=sources,
             require_semantic_review=args.require_semantic_review,
-            memos=memos,
+            memos=memos, scores=scores,
         )
         for row in report["rows"]:
             # 표시는 유효 토큰이거나 "N번째 학생"(선검증 위반)뿐이다 — 형식
@@ -1102,4 +1289,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from pseudonymize import run_cli
+    raise SystemExit(run_cli(main))

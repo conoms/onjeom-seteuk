@@ -58,6 +58,7 @@ def test_disjoint_sheets_merge_as_union(tmp_path):
 
     assert len(roster["students"]) == 10
     assert set(roster.get("시트합침", [])) == {"1반", "2반"}
+    assert {x["반"] for x in roster["students"]} == {"1반", "2반"}  # 합쳐도 어느 반인지 남는다
     ids = {s["학번"] for s in roster["students"]}
     assert ids == {f"3010{i}" for i in range(1, 6)} | {f"3020{i}" for i in range(1, 6)}
 

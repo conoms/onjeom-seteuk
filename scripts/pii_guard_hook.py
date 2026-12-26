@@ -14,6 +14,8 @@ SKILL.md에 적힌 훅은 --skill을 붙여 부른다. 이때는 스킬을 부�
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import fnmatch
 import glob
 import hashlib
@@ -58,8 +60,16 @@ ACTIVITY_RAW_PII_PATTERNS = (
 # 준비 이력이 없는 활동 폴더에서는 이름만으로 안전하다고 볼 수 있는 자료만 연다.
 RAW_DATA_SUFFIXES = {
     ".xlsx", ".xls", ".xlsm", ".csv", ".tsv", ".hwp", ".hwpx", ".docx", ".pdf",
-    ".png", ".jpg", ".jpeg", ".txt", ".html", ".htm", ".doc", ".rtf",
+    ".png", ".jpg", ".jpeg", ".txt", ".html", ".htm", ".doc", ".rtf", ".xlsb", ".ods", ".odt",
+    ".webp", ".heic", ".heif", ".bmp", ".gif", ".tif", ".tiff", ".ppt", ".pptx",
+    ".zip", ".7z", ".rar", ".json", ".jsonl",
 }
+# 교사가 역할을 정하기 전에는 안내문류 이름이라도 글로 된 문서만 연다. 표와 사진은 명단이나 답안일 수 있다.
+REFERENCE_SUFFIXES = {".pdf", ".hwp", ".hwpx", ".docx", ".doc", ".odt", ".rtf", ".txt", ".html", ".htm",
+                      ".ppt", ".pptx"}
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".bmp", ".gif", ".tif", ".tiff"}
+# '세특 결과'에서 AI가 여는 것은 토큰으로 된 JSON과 마스킹 사본뿐이다. 이름을 바꾼 엑셀도 막는다.
+OUTPUT_BLOCKED_SUFFIXES = RAW_DATA_SUFFIXES - IMAGE_SUFFIXES - {".json", ".jsonl", ".txt"}
 REFERENCE_NAME_RE = re.compile(r"안내|루브릭|평가기준|채점기준|평가계획|^requirements\.txt$")
 PRIVATE_ROLES = {"population", "answer", "evaluation", "observation"}
 
@@ -99,7 +109,17 @@ INLINE_READER_RE = re.compile(
     r"load_workbook\(|read_excel\(|read_csv\()",
     re.IGNORECASE,
 )
-INLINE_LISTING_RE = re.compile(r"\b(?:listdir|scandir|iterdir|walk|r?glob)\(")
+INLINE_LISTING_RE = re.compile(
+    r"\b(?:listdir|scandir|iterdir|walk|r?glob|readdir(?:Sync)?|opendir|globSync|entries|children)\s*[(\s]")
+INLINE_OPEN_RE = re.compile(r"\bopen\b|\bread|\bload|\bcreateReadStream\b|\bslurp\b", re.IGNORECASE)
+# 코드를 명령줄이나 표준 입력, 스크립트 파일로 받아 실행하는 프로그램.
+INTERPRETER_RE = re.compile(
+    r"^\s*(?:[A-Z_]+=\S+\s+)*[\"']?(?:[^\s\"']*[/\\])?"
+    r"(?:python[\d.]*|pythonw|pypy3?|py|node|deno|bun|ruby|perl|php|rscript|uv|npx|tsx)(?:\.exe)?[\"']?(?=\s|$)",
+    re.IGNORECASE)
+SCRIPT_SUFFIXES = {".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".rb", ".pl", ".php", ".r"}
+SHELL_SCRIPT_SUFFIXES = {".sh", ".bash", ".ps1", ".cmd", ".bat"}
+SCRIPT_SIZE_LIMIT = 400_000
 
 # 공식 CLI를 '실행'하는 조각만 면제한다. 이름이 어딘가 들어 있다는 이유로는 면제하지 않는다.
 OFFICIAL_CLI_RE = re.compile(
@@ -118,13 +138,28 @@ NON_READING_COMMANDS = {
     "remove-item", "test-path", "new-item", "set-location", "start-process",
     "invoke-item", "ii",
 }
-LISTING_COMMANDS = {"ls", "dir", "gci", "get-childitem", "find", "tree"}
-COPY_COMMANDS = {"cp", "mv", "copy-item", "move-item"}
+# 인자를 그대로 되풀이하거나 파일이 있는지만 보는 명령.
+HARMLESS_COMMANDS = {"echo", "printf", "write-output", "write-host", "test", "[", "[[", "test-path"}
+LISTING_COMMANDS = {"ls", "dir", "gci", "get-childitem", "find", "tree", "du", "fd", "fdfind", "eza", "exa", "lsd",
+                    "forfiles", "attrib", "compgen"}
+GIT_LISTING = {"status", "ls-files", "ls-tree", "diff", "show", "stash", "clean", "grep", "add", "commit"}
+COPY_COMMANDS = {"cp", "mv", "copy-item", "move-item", "copy", "move", "xcopy", "robocopy", "rsync", "scp"}
+ARCHIVE_COMMANDS = {"compress-archive", "tar", "bsdtar", "zip", "7z", "7za", "rar", "gzip"}
+# 앞 명령이 넘긴 파일 목록을 받아 내용을 읽는 명령.
+PIPE_READERS = {"xargs", "parallel", "get-content", "gc", "cat", "type", "select-string", "sls", "foreach-object",
+                "%", "foreach", "while", "import-csv", "import-excel", "invoke-item", "copy-item", "compress-archive",
+                "python", "python3", "py", "node", "cpio", "tar"}
+READER_WORD_RE = re.compile(
+    r"(?<![\w-])(?:cat|gc|get-content|type|head|tail|less|more|select-string|sls|grep|xargs|foreach(?:-object)?|"
+    r"import-csv|awk|sed|strings|base64|xxd|od)(?![\w-])", re.IGNORECASE)
+WRAPPER_COMMANDS = {"sudo", "env", "command", "nohup", "time", "builtin", "exec", "wsl", "winpty", "&", "."}
+ENCODED_COMMAND_RE = re.compile(
+    r"\b(?:powershell|pwsh)(?:\.exe)?\b[^|;]*?\s-e(?:c|nc\w*)?\s+[\"']?([A-Za-z0-9+/=]{8,})", re.IGNORECASE)
 # 셸 안에서 다른 셸을 부르거나 괄호·대입 안에서 목록을 보는 형태.
 NESTED_SHELL_RE = re.compile(
     r"^\s*(?:cmd(?:\.exe)?\s+/[ck]|(?:ba|z)?sh\s+-\w*c|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?)\s+(.+)$",
     re.IGNORECASE | re.DOTALL)
-NESTED_LISTING_RE = re.compile(r"[(=]\s*((?:ls|dir|gci|get-childitem|find|tree)\b[^)]*)", re.IGNORECASE)
+NESTED_LISTING_RE = re.compile(r"[(=`]\s*((?:ls|dir|gci|get-childitem|find|tree|fd|du)\b[^)`]*)", re.IGNORECASE)
 SEARCH_COMMANDS = {"grep", "rg", "findstr", "select-string", "sls", "ag"}
 # 로컬 검수·준비 서버 주소. 서버 토큰은 항상 이 접두어로 시작한다.
 LOCAL_SERVER_TOKEN_RE = re.compile(r"seteuk-[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])")
@@ -133,6 +168,7 @@ LOCAL_SERVER_REASON = (
     "교사가 브라우저에서 직접 열어야 합니다."
 )
 WALK_LIMIT = 3000
+PARENT_LIMIT = 12  # 활동 폴더 안에서 거슬러 올라가 볼 단계 수
 
 # 스킬을 부른 대화의 작업 폴더. --skill로 실행됐을 때만 채운다.
 SESSION_ROOT: Path | None = None
@@ -149,7 +185,7 @@ CONTENT_KEYS = ("Content", "content", "Replacement", "new_string", "patch", "inp
                 "CodeContent", "ReplacementContent")
 
 # 위키 오염 패턴 (토큰 S-XXXX 또는 5자리 학번)
-WIKI_TOKEN_RE = re.compile(r"\bS-[A-F0-9]{4}\b")
+WIKI_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])S-[A-F0-9]{4}(?![A-Za-z0-9])")  # 토큰 뒤에 조사가 붙어도 잡는다
 WIKI_STUDENT_ID_RE = re.compile(r"(?<![0-9\-])[1-3](?:0[1-9]|1[0-9])(?:0[1-9]|[1-3][0-9])(?![0-9\-])")
 
 VERIFY_STAMP_NAME = ".review_diff_verified.json"
@@ -203,7 +239,7 @@ def _active_root(path: Path) -> Path | None:
     """
     try:
         cur = path if path.is_dir() or not path.suffix else path.parent
-        for _ in range(4):
+        for _ in range(PARENT_LIMIT):
             work_dir = cur / "작업파일" if cur.name == "세특 결과" else cur / "세특 결과" / "작업파일"
             if work_dir.is_dir() and any((work_dir / m).exists() for m in ACTIVE_MARKERS):
                 return cur.parent if cur.name == "세특 결과" else cur
@@ -228,7 +264,7 @@ def _in_seteuk_folder(path: Path) -> bool:
         cur = Path(os.path.abspath(path))
         if any(_nfc(part) == "세특 결과" for part in cur.parts):
             return True
-        for folder in [cur, *cur.parents][:5]:
+        for folder in [cur, *cur.parents][:PARENT_LIMIT]:
             if (folder / "세특 결과").is_dir():
                 return True
     except (OSError, ValueError):
@@ -272,7 +308,10 @@ def _raw_file_reason(path: Path) -> str | None:
         return None
     name = _nfc(path.name)
     private = any(pat.search(name) for pat in ACTIVITY_RAW_PII_PATTERNS)
-    if not private and not _in_output(path, root) and path.suffix.lower() in RAW_DATA_SUFFIXES:
+    suffix = path.suffix.lower()
+    guarded = suffix in RAW_DATA_SUFFIXES and (
+        suffix not in {".json", ".jsonl"} or _active_root(path) is not None)
+    if not private and not _in_output(path, root) and guarded:
         roles: set[str] = set()
         prepared = False
         try:
@@ -289,11 +328,11 @@ def _raw_file_reason(path: Path) -> str | None:
         # 준비가 끝났으면 교사가 정한 역할을 따른다. 역할이 없거나 나중에 넣은 파일과
         # 준비 전의 파일은 안내문류만 연다.
         private = (bool(roles & PRIVATE_ROLES) if prepared and roles
-                   else not REFERENCE_NAME_RE.search(name))
+                   else not (REFERENCE_NAME_RE.search(name) and suffix in REFERENCE_SUFFIXES))
     if not private:
         return None
     return (
-        f"개인정보 보호 차단: 세특 활동 폴더 내 원본 실명 파일('{name}')은 AI가 직접 열 수 없습니다. "
+        f"개인정보 보호 차단: 세특 활동 폴더의 원본({suffix or '확장자 없는'} 파일)은 AI가 직접 열 수 없습니다. "
         "prepare_activity.py / pseudonymize.py로 가명화·토큰화한 뒤 토큰본만 읽으세요. "
         + ("세특 작업이 끝난 폴더라면 교사 승인 후 destroy로 정리하면 풀립니다."
            if SESSION_ROOT is None else
@@ -321,7 +360,9 @@ def _search_dir_reason(base: Path, pattern: str = "") -> str | None:
         for name in files:
             seen += 1
             if seen > WALK_LIMIT:
-                return None
+                if not _has_seteuk_context(base):
+                    return None
+                return "개인정보 보호 차단: 활동 폴더의 파일이 너무 많아 안전한지 확인할 수 없습니다. 읽을 파일을 직접 지정하세요."
             if pattern and "{" not in pattern and not fnmatch.fnmatch(_nfc(name), pattern.split("/")[-1]):
                 continue
             reason = check_file_read(str(Path(folder) / name))
@@ -393,7 +434,19 @@ def check_file_read(path_str: str) -> str | None:
                 "AI가 직접 열 수 없습니다. 로컬 CLI(pseudonymize.py / prepare_activity.py)의 익명 요약만 사용하세요."
             )
 
-    return _raw_file_reason(p)
+    return _output_reason(p) or _raw_file_reason(p)
+
+
+def _output_reason(path: Path) -> str | None:
+    """'세특 결과'의 엑셀·문서와 가리지 않은 이미지는 이름을 바꿨어도 막는다."""
+    if "세특 결과" not in {_nfc(part) for part in path.parent.parts}:
+        return None
+    suffix = path.suffix.lower()
+    if suffix in OUTPUT_BLOCKED_SUFFIXES or (
+            suffix in IMAGE_SUFFIXES and "마스킹사본" not in {_nfc(part) for part in path.parent.parts}):
+        return (f"개인정보 보호 차단: '세특 결과'의 {suffix} 파일에는 실명이 있을 수 있어 AI가 열 수 없습니다. "
+                "토큰으로 된 JSON과 마스킹 사본만 사용하세요.")
+    return None
 
 
 def check_file_write(path_str: str, contents: list[str]) -> str | None:
@@ -402,6 +455,9 @@ def check_file_write(path_str: str, contents: list[str]) -> str | None:
     p = Path(_nfc(path_str))
     name = _nfc(p.name)
     norm = _nfc(path_str).replace("\\", "/").lower()
+
+    if name == VERIFY_STAMP_NAME:
+        return "개인정보 보호 차단: 검수 기록의 확인 표시는 check-review-diff 명령만 남길 수 있습니다."
 
     # 세특 내부 실명 산출물은 CLI만 생성해야 한다
     if not _is_skill_source_path(path_str) and _in_seteuk_folder(p):
@@ -473,9 +529,118 @@ def check_shell_command(cmd: str, cwd_str: str) -> str | None:
         return None
     cwd = Path(_nfc(cwd_str)) if cwd_str else Path.cwd()
     cmd = _nfc(cmd)
+    for encoded in ENCODED_COMMAND_RE.findall(cmd):
+        try:
+            plain = base64.b64decode(encoded, validate=True).decode("utf-16-le")
+        except (binascii.Error, ValueError):
+            return "개인정보 보호 차단: 부호화한 명령을 풀 수 없어 막았습니다. 명령을 그대로 적어 실행하세요."
+        reason = check_shell_command(plain, str(cwd))
+        if reason:
+            return reason
     named = "세특 결과" in re.sub(r"[\\`] ", " ", cmd)  # 변수에 담아 뒤 조각에서 쓰는 경우까지 본다
-    for segment, piped in _split_segments(cmd):
-        reason, cwd = _check_segment(segment, piped, cwd, named)
+    segments = _split_segments(cmd)
+    listed: list[Path] = []
+    for index, (segment, piped) in enumerate(segments):
+        feeds = index + 1 < len(segments) and segments[index + 1][1]
+        if not piped:
+            listed = []
+        elif listed and _command_name(segment) in PIPE_READERS:
+            for folder in listed:
+                reason = _search_dir_reason(folder)
+                if reason:
+                    return reason
+        listed += _listed_folders(segment, cwd)
+        if INTERPRETER_RE.search(segment) and not _is_exempt(segment, cwd):
+            # 뒤 줄에 이어지는 heredoc 코드까지 한 덩어리로 본다.
+            body = "\n".join([segment, *(text for text, _ in segments[index + 1:] if not _is_exempt(text, cwd))])
+            reason = _inline_reason(body, cwd) or _script_reason(segment, cwd)
+            if reason:
+                return reason
+        reason, cwd = _check_segment(segment, piped, cwd, named, feeds)
+        if reason:
+            return reason
+    return None
+
+
+def _command_name(segment: str) -> str:
+    words = _words(segment)
+    return Path(words[0].lower().replace("\\", "/")).name.removesuffix(".exe") if words else ""
+
+
+def _is_exempt(segment: str, cwd: Path) -> bool:
+    """공식 CLI와 시험 실행인지 본다. 이름만 같은 다른 스크립트는 면제하지 않는다."""
+    if "$(" in segment or "<(" in segment or re.search(r"`[^`]+`", segment):
+        return False
+    if TEST_RUN_RE.search(segment):
+        return True
+    match = OFFICIAL_CLI_RE.search(segment)
+    if not match:
+        return False
+    script = next((word for word in _words(match.group())
+                   if re.split(r"[/\\]", word)[-1] in WHITELISTED_SCRIPTS), "")
+    try:
+        path = _shell_path(script, cwd)
+        return not path.exists() or (path.parent.name == "scripts" and (path.parent.parent / "SKILL.md").is_file())
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
+def _listed_folders(segment: str, cwd: Path) -> list[Path]:
+    """목록을 보는 명령이 훑는 폴더."""
+    if _command_name(segment) not in LISTING_COMMANDS:
+        return []
+    folders = []
+    for word in _words(segment)[1:]:
+        if word.startswith("-") or len(word) > 400:
+            continue
+        try:
+            path = _shell_path(re.split(r"[*?\[]", word)[0] or ".", cwd)
+            if path.is_dir():
+                folders.append(path)
+            elif re.search(r"[*?\[]", word) and path.parent.is_dir():
+                folders.append(path.parent)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return folders or [cwd]
+
+
+def _touches_real_folder(text: str, cwd: Path) -> bool:
+    """실행 위치나 글에 적힌 경로가 실제로 있는 세특 폴더인지 본다."""
+    if not cwd.is_dir() or _in_seteuk_folder(cwd) or _activity_root(cwd) is not None:
+        return True
+    quoted = [a or b for a, b in re.findall(r"\"([^\"\n]{1,300})\"|'([^'\n]{1,300})'", text)]
+    for word in {*quoted, *re.split(r"[\s\"'()=,;<>]+", text)}:
+        if not re.search(r"[/\\]|^\.\.$|^~", word) or len(word) > 400:
+            continue
+        try:
+            path = _shell_path(word.replace("\\\\", "/"), cwd)
+            near = path if path.exists() else path.parent
+            if near.exists() and (_in_seteuk_folder(near) or _activity_root(near) is not None):
+                return True
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return False
+
+
+def _script_reason(segment: str, cwd: Path) -> str | None:
+    """실행할 스크립트 파일의 내용을 명령줄에 적은 코드와 같은 기준으로 본다."""
+    for word in _words(segment):
+        suffix = Path(word).suffix.lower() if len(word) < 400 else ""
+        if suffix not in SCRIPT_SUFFIXES | SHELL_SCRIPT_SUFFIXES:
+            continue
+        try:
+            path = _shell_path(word, cwd)
+            if not path.is_file() or path.stat().st_size > SCRIPT_SIZE_LIMIT:
+                continue
+            code = _nfc(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except (OSError, ValueError, RuntimeError):
+            continue
+        if suffix not in SHELL_SCRIPT_SUFFIXES and not _touches_real_folder(f"{segment}\n{code}", cwd):
+            continue  # 세특 파일 이름이 글자로만 들어 있는 코드(시험·문서 생성 등)
+        reason = check_shell_command(code, str(cwd)) if suffix in SHELL_SCRIPT_SUFFIXES else _inline_reason(code, cwd)
+        if not reason and SHELL_ALWAYS_SENSITIVE.search(code) and (
+                _in_seteuk_folder(cwd) or _refers_to_seteuk_folder(segment, cwd)):
+            reason = "개인정보 보호 차단: 실행할 스크립트에 민감 파일 이름이 들어 있습니다. 공식 로컬 CLI만 사용하세요."
         if reason:
             return reason
     return None
@@ -486,11 +651,14 @@ def _copy_reason(words: list[str], cwd: Path) -> str | None:
     named_dest = next((words[i + 1] for i, w in enumerate(words[:-1])
                        if w.lower() in {"-destination", "-t", "--target-directory"}), None)
     plain = [w for w in words[1:] if not w.startswith("-") and w != named_dest]
+    if words[0].lower() in {"xcopy", "robocopy"}:
+        plain = [w for w in plain if not re.match(r"^/\w{1,6}(?::\S*)?$", w)]
     dest = named_dest or (plain.pop() if len(plain) > 1 else None)
     if dest is None:
         return None
     try:
-        if _activity_root(Path(os.path.abspath(_shell_path(dest, cwd)))) is not None:
+        remote = re.match(r"^[\w.@-]{2,}:", dest)  # scp·rsync의 다른 컴퓨터
+        if not remote and _activity_root(Path(os.path.abspath(_shell_path(dest, cwd)))) is not None:
             return None
         for word in plain:
             path = _shell_path(word, cwd)
@@ -506,12 +674,16 @@ def _copy_reason(words: list[str], cwd: Path) -> str | None:
 
 def _inline_reason(segment: str, cwd: Path) -> str | None:
     """인라인 코드의 따옴표 안에 적힌 자료 파일과 폴더 목록 함수를 검사한다."""
+    folders = []
     for quote in "\"'":
         for text in re.findall(rf"{quote}([^{quote}\n]{{1,300}}?)\\?{quote}", segment):
-            if Path(text).suffix.lower() not in RAW_DATA_SUFFIXES:
-                continue
+            text = text.replace("\\\\", "/")
             try:
                 path = _shell_path(text, cwd)
+                if path.suffix.lower() not in RAW_DATA_SUFFIXES:
+                    if re.search(r"[/\\]|^\.$|세특 결과", text) and path.is_dir():
+                        folders.append(path)
+                    continue
                 targets = glob.glob(str(path), recursive=True)[:WALK_LIMIT] if "*" in text else [str(path)]
             except (OSError, ValueError, RuntimeError):
                 continue
@@ -519,22 +691,53 @@ def _inline_reason(segment: str, cwd: Path) -> str | None:
                 reason = check_file_read(target)
                 if reason:
                     return reason
-    if INLINE_LISTING_RE.search(segment) and "세특 결과" not in segment:
-        return _listing_reason(cwd)
+    if INLINE_LISTING_RE.search(segment):
+        for folder in folders or ([] if "세특 결과" in segment else [cwd]):
+            reason = _listing_reason(folder)
+            if not reason and _in_seteuk_folder(folder) and INLINE_OPEN_RE.search(segment):
+                reason = _search_dir_reason(folder)
+            if reason:
+                return reason
     return None
 
 
-def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False) -> tuple[str | None, Path]:
+def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False,
+                   feeds: bool = False) -> tuple[str | None, Path]:
     """명령 조각 하나를 검사한다. (차단 사유, 다음 조각의 작업 폴더)를 돌려준다."""
-    nested = "$(" in segment or "<(" in segment or re.search(r"`[^`]+`", segment)
-    if not nested and (TEST_RUN_RE.search(segment) or OFFICIAL_CLI_RE.search(segment)):
+    if _is_exempt(segment, cwd):
         return None, cwd
 
     words = _words(segment)
+    if len(words) > 1 and words[0].lower() in WRAPPER_COMMANDS:
+        reason, _ = _check_segment(re.sub(r"^\s*\S+\s+", "", segment), piped, cwd, named, feeds)
+        if reason:
+            return reason, cwd
     command = Path(words[0].lower()).stem if words else ""
 
     if LOCAL_SERVER_TOKEN_RE.search(segment) and command not in {"start", "start-process", "explorer"}:
         return LOCAL_SERVER_REASON, cwd
+
+    if (command in HARMLESS_COMMANDS and not feeds
+            and not re.search(r"\$\(|`|[<>*?]|\$\{?\w+\}?/", segment)):
+        return None, cwd
+
+    if VERIFY_STAMP_NAME in segment and (named or _refers_to_seteuk_folder(segment, cwd)):
+        return "개인정보 보호 차단: 검수 기록의 확인 표시는 check-review-diff 명령만 다룰 수 있습니다.", cwd
+
+    if command in {"eval", "iex", "invoke-expression"} and len(words) > 1:
+        reason = check_shell_command(" ".join(words[1:]), str(cwd))
+        if reason:
+            return reason, cwd
+
+    if command in {"bash", "sh", "zsh", "source", "powershell", "pwsh"} or Path(command).suffix in SHELL_SCRIPT_SUFFIXES:
+        reason = _script_reason(segment, cwd)
+        if reason:
+            return reason, cwd
+
+    if command == "git":
+        folder = next((_shell_path(words[i + 1], cwd) for i, w in enumerate(words[:-1]) if w == "-C"), cwd)
+        if GIT_LISTING & set(words[1:]) and _active_root(folder) is not None:
+            return _listing_reason(folder), cwd
 
     inner = NESTED_SHELL_RE.match(segment)
     if inner:
@@ -547,8 +750,14 @@ def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False) ->
     if command not in LISTING_COMMANDS:
         for listed in NESTED_LISTING_RE.findall(segment):
             reason, _ = _check_segment(listed, False, cwd, named)
+            if not reason and READER_WORD_RE.search(segment.replace(listed, " ")):
+                reason = next(filter(None, map(_search_dir_reason, _listed_folders(listed, cwd))), None)
             if reason:
                 return reason, cwd
+    elif command == "find" and re.search(r"\s-(?:exec|execdir|ok|okdir)\s", segment):
+        reason = next(filter(None, map(_search_dir_reason, _listed_folders(segment, cwd))), None)
+        if reason:
+            return reason, cwd
 
     match = SHELL_ALWAYS_SENSITIVE.search(segment)
     if match and (named or _refers_to_seteuk_folder(segment, cwd)):
@@ -582,7 +791,8 @@ def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False) ->
         if len(word) > 400 or "\n" in word:
             continue
         try:
-            path = _shell_path(word.lstrip("<>"), cwd)
+            # curl -F file=@답안.xlsx 처럼 파일을 올리는 표기도 경로로 본다.
+            path = _shell_path(word.rsplit("@", 1)[-1] if command in {"curl", "wget"} else word.lstrip("<>"), cwd)
             if any(ch in word for ch in "*?["):
                 targets = [Path(v) for v in glob.glob(str(path), recursive=True)[:WALK_LIMIT]]
             else:
@@ -595,7 +805,7 @@ def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False) ->
             if command in LISTING_COMMANDS:
                 reason = _listing_reason(target if target.is_dir() else target.parent)
             elif target.is_dir():
-                if command in SEARCH_COMMANDS:
+                if command in SEARCH_COMMANDS | ARCHIVE_COMMANDS:
                     reason = _search_dir_reason(target)
             elif command not in NON_READING_COMMANDS:
                 reason = check_file_read(str(target))
@@ -633,9 +843,15 @@ def _check_mcp_args(value, cwd: Path) -> str | None:
         return LOCAL_SERVER_REASON
     if value.lower().startswith("file:"):
         value = re.sub(r"^file:/*(?=[A-Za-z]:)", "", unquote(value), flags=re.IGNORECASE)
-    if len(value) > 1000 or "\n" in value or not re.search(r"\.\w{2,5}$", value):
+    if len(value) > 1000 or "\n" in value:
         return None
-    return check_file_read(str(_shell_path(value, cwd)))
+    try:
+        path = _shell_path(value, cwd)
+        if re.search(r"[/\\]", value) and path.is_dir():
+            return _listing_reason(path)
+    except (OSError, ValueError, RuntimeError):
+        return None
+    return check_file_read(str(path)) if re.search(r"\.\w{2,5}$", value) else None
 
 
 def _first(args: dict, *keys: str) -> str:

@@ -293,8 +293,8 @@ def test_mask_cli_always_prints_detection_limit_warning_even_with_zero_name_warn
     assert_no_pii(proc.stdout)
 
 
-def test_mask_cli_leak_blocks_save(tmp_path):
-    """미발급자(미제출자)의 학번이 다른 학생 본문에 그대로 남으면 저장하지 않고 exit 1."""
+def test_mask_cli_hides_id_of_student_without_token(tmp_path):
+    """토큰이 없는 미제출 학생의 학번은 [학번]으로 가린다."""
     roster_path = _write_roster_json(tmp_path)
     # 10103(박미정)은 미제출 → 토큰 미발급
     mapping_path, mapping = _write_mapping(tmp_path, roster_path, ["10101"])
@@ -306,8 +306,9 @@ def test_mask_cli_leak_blocks_save(tmp_path):
 
     out = tmp_path / "토큰본.json"
     proc = run("mask", str(input_json), "--roster", str(roster_path), "--mapping", str(mapping_path), "--out", str(out))
-    assert proc.returncode == 1
-    assert not out.exists()
+    assert proc.returncode == 0
+    assert "[학번] 학생의 답안" in out.read_text(encoding="utf-8")
+    assert_no_pii(out.read_text(encoding="utf-8"))
     assert_no_pii(proc.stdout)
     assert_no_pii(proc.stderr)
 
@@ -447,8 +448,10 @@ def test_finalize_cli_happy_path(tmp_path):
     token2 = mapping["map"]["10102"]
 
     draft = {"classes": [{"name": "1반", "students": [
-        {"토큰": token1, "핵심소재": "가상의 책", "톤등급": "중", "세특": "작품을 분석함.", "짝없음": ["작품을 분석함"], "비고": "", "예외": False},
-        {"토큰": token2, "핵심소재": "가상의 시", "톤등급": "상", "세특": "감상을 정리함.", "짝없음": ["감상을 정리함"], "비고": "", "예외": False},
+        {"토큰": token1, "핵심소재": "가상의 책", "톤등급": "중", "세특": "작품을 분석함.", "짝": [{"id": "P1", "세특": "작품을 분석함", "원문": "작품을 분석함"}],
+         "의미검수": [{"pair_id": "P1", "verdict": "PASS"}], "짝없음": [], "비고": "", "예외": False},
+        {"토큰": token2, "핵심소재": "가상의 시", "톤등급": "상", "세특": "감상을 정리함.", "짝": [{"id": "P1", "세특": "감상을 정리함", "원문": "감상을 정리함"}],
+         "의미검수": [{"pair_id": "P1", "verdict": "PASS"}], "짝없음": [], "비고": "", "예외": False},
     ]}]}
     draft_path = tmp_path / "토큰초안.json"
     draft_path.write_text(json.dumps(draft, ensure_ascii=False), encoding="utf-8")
@@ -637,10 +640,9 @@ def test_memo_cli_unmapped_id_excluded(tmp_path):
     assert_no_pii(out.read_text(encoding="utf-8"))
 
 
-def test_memo_cli_leak_blocks_save(tmp_path):
-    """메모 본문에 매핑 없는(미제출자) 학번이 그대로 남으면 저장하지 않고 exit 1."""
+def test_memo_cli_hides_id_of_student_without_token(tmp_path):
+    """메모에 적힌 미제출 학생의 학번은 [학번]으로 가린다."""
     roster_path = _write_roster_json(tmp_path)
-    # 10103(박미정)은 미제출 → 토큰 미발급이라 pseudonymize_text가 치환할 수 없다
     mapping_path, mapping = _write_mapping(tmp_path, roster_path, ["10101"])
 
     p = tmp_path / "메모.txt"
@@ -648,8 +650,9 @@ def test_memo_cli_leak_blocks_save(tmp_path):
 
     out = tmp_path / "관찰메모.json"
     proc = run("memo", str(p), "--roster", str(roster_path), "--mapping", str(mapping_path), "--out", str(out))
-    assert proc.returncode == 1
-    assert not out.exists()
+    assert proc.returncode == 0
+    assert "[학번]" in out.read_text(encoding="utf-8")
+    assert_no_pii(out.read_text(encoding="utf-8"))
     assert_no_pii(proc.stdout)
     assert_no_pii(proc.stderr)
 
@@ -1139,3 +1142,34 @@ def test_score_cli_mutually_exclusive_options_fail(tmp_path):
     assert proc.returncode == 1
     assert not out.exists()
     assert_no_pii(proc.stdout)
+
+
+def test_score_cli_reads_single_score_column(tmp_path):
+    """점수 열이 하나면 열을 지정하지 않아도 읽는다."""
+    from openpyxl import Workbook
+
+    ids = [f"3090{i}" for i in range(1, 3)]
+    roster_path, mapping_path = tmp_path / "명렬.json", tmp_path / "매핑.json"
+    roster_path.write_text(json.dumps({"students": [{"학번": sid, "이름": f"학생{sid}"} for sid in ids]},
+                                      ensure_ascii=False), encoding="utf-8")
+    run("issue", "--roster", str(roster_path), "--submitted", ",".join(ids), "--out", str(mapping_path))
+
+    wb = Workbook()
+    ws = wb.active
+    ws.append(("학번", "점수"))
+    for sid in ids:
+        ws.append((sid, 20))
+    src = tmp_path / "채점표.xlsx"
+    wb.save(src)
+
+    out = tmp_path / "점수.json"
+    proc = run(
+        "score", str(src), "--roster", str(roster_path), "--mapping", str(mapping_path),
+        "--out", str(out),
+    )
+
+    assert proc.returncode == 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert len(saved["items"]) == 2
+    for item in saved["items"]:
+        assert item["점수"] == 20

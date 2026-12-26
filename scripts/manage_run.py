@@ -321,6 +321,14 @@ def verify_managed_artifact_path(path: Path, state_path: Path, prefix: str, code
 ERROR_MESSAGES = {
     "EVALUATION_DATA_MISSING": "학생별 점수, 등급, 관찰 메모가 한 건도 없어 작성을 시작하지 않았습니다. "
                                "tokenize-score나 tokenize-memo로 교사의 평가를 먼저 연결하세요.",
+    "CONTRACT_INCOMPLETE": "생성계약에 인터뷰에서 정한 내용이 비어 있어 작성을 시작하지 않았습니다. "
+                           "초점, 변별기준, 근거범위, 구조를 교사가 확인한 값으로 채우세요.",
+    "CONTRACT_PROFILE_MISMATCH": "생성계약의 문두나 분량이 활동프로파일과 다릅니다. "
+                                 "교사가 마지막으로 정한 값으로 둘을 맞추세요.",
+    "REVIEW_FILE_UNMANAGED": "의미 검수 결과는 작업파일 폴더에 '의미검수'로 시작하는 이름으로 저장하세요.",
+    "REVIEW_TOKEN_UNKNOWN": "초안에 없는 토큰의 검수 결과가 있습니다.",
+    "REVIEW_TOKEN_DUPLICATE": "같은 학생의 검수 결과가 두 번 들어 있습니다.",
+    "REVIEW_RESULT_INVALID": "검수 결과마다 토큰과 의미검수 배열이 있어야 합니다.",
     "RETRY_LIMIT_REACHED": "이 묶음은 이미 한 번 다시 시도했습니다. 멈추고 교사에게 알리세요. "
                            "교사가 다시 해 보자고 하면 새 결과를 save로 저장할 수 있습니다.",
 }
@@ -390,6 +398,29 @@ def attach_evaluation(records: list[dict], work: Path) -> tuple[list[dict], dict
     return out, {name: path for name, path in files.items() if path.is_file()}, missing
 
 
+CONTRACT_REQUIRED = ("초점", "변별기준", "근거범위", "구조")
+CONTRACT_FROM_PROFILE = ("문두", "목표바이트", "상한바이트")
+
+
+def complete_contract(contract, profile_path: Path) -> dict:
+    """인터뷰에서 정한 내용이 있는지 보고, 문두와 분량은 활동프로파일에서 채운다."""
+    if not isinstance(contract, dict) or any(
+            not contract.get(key) or str(contract[key]).strip() in ("", "미정", "없음", "-")
+            for key in CONTRACT_REQUIRED):
+        raise RunStateError("CONTRACT_INCOMPLETE")
+    profile = load_json(profile_path) if profile_path.is_file() else {}
+    contract = dict(contract)
+    for key in CONTRACT_FROM_PROFILE:
+        value = profile.get(key)
+        if value in (None, ""):
+            continue
+        if contract.get(key) in (None, ""):
+            contract[key] = value
+        elif str(contract[key]).strip() != str(value).strip():
+            raise RunStateError("CONTRACT_PROFILE_MISMATCH")
+    return contract
+
+
 def prepare(args) -> dict:
     source_path = Path(args.source).resolve()
     plan_path = Path(args.plan).resolve()
@@ -406,7 +437,7 @@ def prepare(args) -> dict:
     if records and no_evaluation == len(records):
         # 채점은 교사가 한다. 점수나 관찰 메모가 한 명도 없으면 작성을 시작하지 않는다.
         raise RunStateError("EVALUATION_DATA_MISSING")
-    contract = load_json(contract_path)
+    contract = complete_contract(load_json(contract_path), source_path.parent / "활동프로파일.json")
     plan = load_json(plan_path)
     if not isinstance(plan, dict) or not plan:
         raise RunStateError("PLAN_INVALID")
@@ -598,6 +629,38 @@ def merge(args) -> dict:
     return {"ok": True, "students": len(source_records), "classes": len(classes), "file": out_path.name}
 
 
+def merge_review(args) -> dict:
+    """의미 검수 결과를 토큰 초안에 합치고, 검수한 내용의 지문을 남긴다.
+
+    지문이 있어야 검수 뒤에 세특이나 짝이 바뀐 학생을 가려낼 수 있다.
+    """
+    from verify_seteuk import review_fingerprint
+    drafts_path, out_path = Path(args.drafts).resolve(), Path(args.out).resolve()
+    verify_managed_artifact_path(out_path, drafts_path, "토큰초안", "FINAL_ARTIFACT_PATH_UNMANAGED")
+    drafts = load_json(drafts_path)
+    students = {record_token(record): record for record in records_from(drafts)}
+    done = set()
+    for name in args.review:
+        path = Path(name).resolve()
+        verify_managed_artifact_path(path, drafts_path, "의미검수", "REVIEW_FILE_UNMANAGED")
+        for record in records_from(load_json(path)):
+            token = record_token(record)
+            if token not in students:
+                raise RunStateError("REVIEW_TOKEN_UNKNOWN")
+            if token in done:
+                raise RunStateError("REVIEW_TOKEN_DUPLICATE")
+            if not isinstance(record.get("의미검수"), list):
+                raise RunStateError("REVIEW_RESULT_INVALID")
+            done.add(token)
+            students[token]["의미검수"] = record["의미검수"]
+            students[token]["의미검수지문"] = review_fingerprint(students[token])
+    atomic_write_json(out_path, drafts)
+    verdicts = Counter(str(item.get("verdict")) for token in done
+                       for item in students[token]["의미검수"] if isinstance(item, dict))
+    return {"ok": True, "students": len(students), "reviewed": len(done),
+            "pass": verdicts["PASS"], "review": verdicts["REVIEW"], "file": out_path.name}
+
+
 def quality(args) -> dict:
     """전수 초안의 반복·유사도를 FAIL과 분리한 품질 신호로 요약한다."""
     records = records_from(load_json(Path(args.drafts).resolve()))
@@ -771,6 +834,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--state", required=True)
     command.add_argument("--out", required=True)
     command.set_defaults(handler=merge)
+    command = subparsers.add_parser("merge-review", help="의미 검수 결과를 토큰 초안에 합친다")
+    command.add_argument("--drafts", required=True)
+    command.add_argument("--review", action="append", required=True, help="의미검수 결과 JSON. 여러 번 쓸 수 있다")
+    command.add_argument("--out", required=True)
+    command.set_defaults(handler=merge_review)
+
     command = subparsers.add_parser("quality", help="전수 초안의 반복·유사도를 요약한다")
     command.add_argument("--drafts", required=True)
     command.add_argument("--threshold", type=float, default=0.82)

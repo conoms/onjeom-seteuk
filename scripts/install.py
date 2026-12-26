@@ -124,6 +124,9 @@ def put(target: Path, files: dict[str, bytes], kept: Path) -> int:
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
+    launcher = target / "scripts" / "pii_guard.cmd"
+    if os.name != "nt" and launcher.is_file():
+        launcher.chmod(0o755)  # 맥과 리눅스는 실행 권한이 있어야 Claude가 훅을 부를 수 있다
     mark.write_text(json.dumps({"버전": version(SOURCE), "파일": {k: digest(v) for k, v in files.items()}}, ensure_ascii=False),
                     encoding="utf-8")
     return saved
@@ -181,7 +184,7 @@ def install() -> int:
         hook = target / "scripts" / setup_guard.HOOK_NAME
         for host in hosts:
             if host == "claude":  # Claude는 SKILL.md에 적힌 훅을 스킬과 함께 켠다
-                command = f'{"" if os.name == "nt" else "sh "}"{hook.with_name("pii_guard.cmd")}"'
+                command = f'"{hook.with_name("pii_guard.cmd")}"'
             else:
                 command = setup_guard.hook_command(hook)
                 if setup_guard.register(host, hook, quiet=True):

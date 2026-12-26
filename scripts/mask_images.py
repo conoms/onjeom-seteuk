@@ -9,6 +9,7 @@ EXIF 회전을 적용한 뒤의 방향을 기준으로 좌표를 해석한다.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 
 def _abs_box(size, box):
@@ -45,19 +46,20 @@ def _pil_format(dst) -> str:
     ext = os.path.splitext(os.fspath(dst))[1].lower()
     fmt = Image.registered_extensions().get(ext)
     if fmt is None:
-        raise ValueError(f"지원하지 않는 이미지 확장자입니다: {dst}")
+        raise ValueError(f"지원하지 않는 이미지 확장자입니다: {os.path.splitext(str(dst))[1]}")
     return fmt
 
 
-def mask_region(src, dst, box) -> None:
+def mask_region(src, dst, *boxes) -> None:
     """비율 좌표 영역을 검은 사각형으로 덮은 사본을 만든다."""
     from PIL import Image, ImageDraw, ImageOps
 
-    img = Image.open(src).convert("RGB")
-    img = ImageOps.exif_transpose(img)
+    img = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
     draw = ImageDraw.Draw(img)
-    draw.rectangle(_abs_box(img.size, box), fill=(0, 0, 0))
+    for box in boxes:
+        draw.rectangle(_abs_box(img.size, box), fill=(0, 0, 0))
     # 인적사항이 남을 수 있는 사본이므로 생성 순간부터 0o600으로 쓴다.
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
     with _open_private_bytes(dst) as f:
         img.save(f, format=_pil_format(dst))
 
@@ -66,9 +68,9 @@ def crop_region(src, dst, box) -> None:
     """인적사항 구역만 잘라 로컬 대조용 썸네일을 만든다(LLM 전송 금지)."""
     from PIL import Image, ImageOps
 
-    img = Image.open(src).convert("RGB")
-    img = ImageOps.exif_transpose(img)
+    img = ImageOps.exif_transpose(Image.open(src)).convert("RGB")
     # 실명 그 자체인 크롭이므로 생성 순간부터 0o600으로 쓴다.
+    Path(dst).parent.mkdir(parents=True, exist_ok=True)
     with _open_private_bytes(dst) as f:
         img.crop(_abs_box(img.size, box)).save(f, format=_pil_format(dst))
 
