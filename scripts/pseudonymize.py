@@ -22,11 +22,14 @@ from pathlib import Path
 STUDENT_ID = re.compile(r"\b\d{4,6}\b")
 # 이메일 — 로마자 실명이 담긴 채 명렬 치환을 통과하는 유일한 실측 경로.
 EMAIL_PATTERN = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+PHONE_PATTERN = re.compile(
+    r"(?<![\d-])(?:(?:\+?82[\s.\-]?1|01)[016789][\s.\-]?\d{3,4}[\s.\-]?\d{4}"
+    r"|0(?:2|[3-6]\d|70)[\-.)]\s?\d{3,4}[\-.]\d{4})(?![\d-])")
 # 패턴 경로(헤더 없음) 전용 — 추측이므로 오탐 방지가 우선이라 형식을 엄격히 본다.
 # {2,4} -> {2,8}: 다문화 성명(예: 응우옌티탄흐엉, 7자)을 놓치지 않기 위해 넓혔다.
 # 패턴 경로는 이미 확인필요=True가 붙으므로 사용자 확인으로 오탐을 보완한다.
 KOREAN_NAME = re.compile(r"^[가-힣]{2,8}$")
-MAX_HEADER_NAME_LEN = 20  # 헤더 경로(이름 열이 명시된 경우)의 과도한 길이 방지용 상한선
+MAX_HEADER_NAME_LEN = 60  # 이름 칸에 들어간 문장을 거르는 상한. 한글과 영문을 함께 적은 이름은 20자를 넘는다
 
 
 def _char_spaced_pattern(s: str) -> str:
@@ -141,6 +144,7 @@ def _full_name_patterns(name: str) -> tuple[re.Pattern, ...]:
     patterns = [re.compile(rf"{solid}()")]
     if not (name[0] in DETERMINER_SURNAMES and name[1:] in WORD_NAMES):
         patterns.append(re.compile(rf"(?<![가-힣]){spaced}()"))
+    patterns.append(re.compile(rf"(?<![가-힣]){'[.·ㆍ]'.join(map(re.escape, name))}()"))  # '김.하.린'
     return (*patterns, *extra)
 
 
@@ -386,6 +390,56 @@ def _pairs_from_rows_pattern(rows):
     return pairs
 
 
+CLASS_HEADERS = {"반", "학급"}
+CLASS_MIN_STUDENTS = 5
+
+
+def _class_by_id(rows, id_idx: int, header_row: int) -> dict[str, str]:
+    """명단의 반 열을 읽어 학번별 반 이름을 돌려준다. 병합된 칸은 첫 줄에만 값이 있어 아래로 이어 쓴다."""
+    from prepare_activity import class_from_student_id, infer_class_label
+
+    heads = [_normalize_header(c) for c in rows[header_row]]
+    column = next((j for j, head in enumerate(heads) if head in CLASS_HEADERS), None)
+    if column is None:
+        return {}
+    grade_column = heads.index("학년") if "학년" in heads else None
+    found, group, grade = {}, "", ""
+    for row in rows[header_row + 1:]:
+        sid = _cell(row, id_idx)
+        group = _cell(row, column) or group
+        grade = (re.sub(r"\D", "", _cell(row, grade_column)) if grade_column is not None else "") or grade
+        if not sid.isdigit() or not group:
+            continue
+        number = re.fullmatch(r"0?(\d{1,2})\s*반?", group)
+        by_id = class_from_student_id(sid) or ""
+        if number and by_id.split("-")[-1] == number.group(1):
+            found[sid] = by_id
+        elif number:
+            found[sid] = f"{grade}-{number.group(1)}" if grade else f"{number.group(1)}반"
+        elif infer_class_label(group) or len(group) <= 6:
+            found[sid] = infer_class_label(group) or group
+    return found
+
+
+def keep_whole_classes(students: list[dict]) -> list[dict]:
+    """여러 반에서 조금씩 모인 명단(선택과목 수강반)은 나누지 않도록 반 표시를 뺀다."""
+    classes = {s["반"] for s in students if s.get("반")}
+    if classes and len(students) >= CLASS_MIN_STUDENTS * len(classes) and all(s.get("반") for s in students):
+        return students
+    return [{k: v for k, v in s.items() if k != "반"} for s in students]
+
+
+def _unnamed_rows(rows, id_idx: int, name_idx: int, header_row: int) -> int:
+    """학번이 있고 다른 칸도 채워졌는데 이름만 읽지 못한 줄의 수. 번호만 미리 적어 둔 빈 줄은 세지 않는다."""
+    count = 0
+    for row in rows[header_row + 1:]:
+        name = _cell(row, name_idx)
+        others = any(_cell(row, j) for j in range(len(row)) if j not in (id_idx, name_idx))
+        if _cell(row, id_idx).isdigit() and (len(name) > MAX_HEADER_NAME_LEN or (not name and others)):
+            count += 1
+    return count
+
+
 def _looks_like_legacy_xls(path) -> bool:
     """구형 .xls(OLE2 복합 문서)인지 매직바이트로 판정한다.
 
@@ -440,14 +494,17 @@ def _detect_from_rows(rows) -> dict:
         id_label = ""
         if 0 <= header_row_idx < len(rows) and id_idx < len(rows[header_row_idx]):
             id_label = rows[header_row_idx][id_idx]
+        classes = _class_by_id(rows, id_idx, header_row_idx)
+        students = [{**s, "반": classes[s["학번"]]} if s["학번"] in classes else s for s in students]
         return {
             "students": students, "header_found": True,
+            "이름못읽음": _unnamed_rows(rows, id_idx, name_idx, header_row_idx),
             "건너뜀": skipped, "상태표기건너뜀": status_skipped, "중복": duplicate,
             "성이름결합": surname_idx is not None, "id_label": id_label,
         }
     students = _pairs_from_rows_pattern(rows)
     return {
-        "students": students, "header_found": False,
+        "students": students, "header_found": False, "이름못읽음": 0,
         "건너뜀": 0, "상태표기건너뜀": 0, "중복": 0,
         "성이름결합": False, "id_label": "",
     }
@@ -515,8 +572,9 @@ def _merge_sheet_rosters(named_results: list) -> dict:
                 if sid in seen:
                     continue
                 seen.add(sid)
-                # 시트를 합치면 어느 반인지 사라지므로 시트 이름을 반으로 남긴다.
-                merged.append(s if s.get("반") else {**s, "반": label})
+                # 시트를 합치면 어느 반인지 사라지므로 시트 이름을 반으로 남긴다. 'Sheet1'이면 반 열을 쓴다.
+                generic = re.fullmatch(r"(?:sheet|시트)\s*\d*", label, re.IGNORECASE)
+                merged.append(s if generic and s.get("반") else {**s, "반": label})
         return merged, skipped, status_skipped, duplicate
 
     sheet_names = [name for name, _ in named_results]
@@ -596,6 +654,7 @@ def _roster_from_sheets(sheets, 출처: str, 읽기오류: str = "") -> dict:
         duplicate = merged["중복"]
         성이름결합 = merged["성이름결합"]
         시트합침 = merged["sheet_names"]
+        students = students if 시트합침 else keep_whole_classes(students)
         if merged["header_found"]:
             방식 = "표헤더"
             확인사유 = list(merged["extra_reasons"]) + _confirm_reasons(
@@ -699,7 +758,9 @@ def pseudonymize_text(text: str, roster: dict, mapping: dict, owner_id=None):
     - 한 글자 이름은 흔한 낱말과 겹쳐 바꾸지 않는다. CLI가 count_short_names로 먼저 막는다.
     """
     warnings: list[str] = []
-    out = clean_text(text)
+    out, phone_count = PHONE_PATTERN.subn("[전화번호]", clean_text(text))  # 학번보다 먼저 가려야 번호가 쪼개지지 않는다
+    if phone_count:
+        warnings.append(f"본문에서 전화번호 {phone_count}건을 가림")
     owner_id = str(owner_id) if owner_id is not None else None
     tokens = mapping.get("map", {})
     # 글쓴이를 먼저 처리해야 동명이인이 있어도 자기 토큰을 받는다.
@@ -762,7 +823,7 @@ def reidentify(value, mapping: dict):
 def scan_leak(text: str, roster: dict, scope: str = "구조"):
     """AI에 보내는 글에서 식별정보를 찾는다.
 
-    학번과 이메일은 어디서든 FAIL이다. 이름은 구조 필드에서만 FAIL이고 본문에서는
+    학번, 이메일, 전화번호는 어디서든 FAIL이다. 이름은 구조 필드에서만 FAIL이고 본문에서는
     WARN이다. 흔한 낱말과 같은 이름이 있어 본문을 이름만으로 막을 수 없다.
     """
     text = clean_text(text)
@@ -776,6 +837,8 @@ def scan_leak(text: str, roster: dict, scope: str = "구조"):
             issues.append((level, "NAME_LEAK", f"이름 '{name}' 노출({scope})"))
     if EMAIL_PATTERN.search(text):
         issues.append(("FAIL", "EMAIL_LEAK", f"이메일 주소 노출({scope})"))
+    if PHONE_PATTERN.search(text):
+        issues.append(("FAIL", "PHONE_LEAK", f"전화번호 노출({scope})"))
     return issues
 
 
@@ -2008,7 +2071,7 @@ def _has_identifier(text: str, roster: dict) -> bool:
 
     names = [str(s.get("이름") or "") for s in roster.get("students", [])]
     return bool(scan_token_residue(text) or scan_id_in_narrative(text, roster)
-                or EMAIL_PATTERN.search(text)
+                or EMAIL_PATTERN.search(text) or PHONE_PATTERN.search(text)
                 or any(level == "FAIL" for level, _code, _message in name_issues(text, names)))
 
 
@@ -2107,8 +2170,9 @@ def _evidence_failures(draft: dict, work: Path) -> tuple[dict[str, int], bool]:
     건너뛰거나 --sources를 빠뜨려도 근거 없는 문장이 실명 초안이 되지 않게 한다.
     의미 검수가 필요한 학생은 검수 결과가 있고 그 뒤에 바뀌지 않았는지도 본다.
     """
-    from verify_seteuk import (_texts_by_token, load_scores, review_risks, validate_pair_coverage,
-                               validate_pair_spans, validate_review_freshness, validate_semantic_review)
+    from verify_seteuk import (_texts_by_token, load_scores, review_basis, review_risks, validate_pair_coverage,
+                               validate_pair_spans, validate_review_basis, validate_review_freshness,
+                               validate_semantic_review)
 
     answers, memos = work / "토큰본.json", work / "관찰메모.json"
     sources = _texts_by_token(answers, ("제목", "본문")) if answers.is_file() else None
@@ -2120,7 +2184,8 @@ def _evidence_failures(draft: dict, work: Path) -> tuple[dict[str, int], bool]:
     for cls in draft.get("classes", []):
         for student in cls.get("students", []):
             token = str(student.get("토큰", ""))
-            issues = validate_pair_coverage(student) + validate_pair_spans(
+            has_material = bool((sources or {}).get(token) or (memo_texts or {}).get(token))
+            issues = validate_pair_coverage(student, has_material=has_material) + validate_pair_spans(
                 student,
                 answer=None if sources is None else sources.get(token, ""),
                 memo=None if memo_texts is None else memo_texts.get(token, ""))
@@ -2131,6 +2196,9 @@ def _evidence_failures(draft: dict, work: Path) -> tuple[dict[str, int], bool]:
             needed = bool(risks) or student.get("의미검수대상") is True
             issues += validate_semantic_review(student, require_complete=needed, risks=risks)
             issues += validate_review_freshness(student, required=needed)
+            basis = review_basis(profile, (scores or {}).get(token), (memo_texts or {}).get(token))
+            known = {"평가구조": profile_path.is_file(), "점수": scores is not None, "메모": memo_texts is not None}
+            issues += validate_review_basis(student, {name: mark for name, mark in basis.items() if known[name]})
             for level, code, _message in issues:
                 if level == "FAIL":
                     counts[code] = counts.get(code, 0) + 1
@@ -2273,7 +2341,8 @@ def _count_similar(texts: list[str]) -> list[int]:
 def build_review_bundle(drafts: dict, mapping: dict, sources: dict | None = None,
                          profile: dict | None = None, rules: dict | None = None,
                          scan_pages: dict[str, list[str]] | None = None,
-                         memos: dict[str, str] | None = None) -> dict:
+                         memos: dict[str, str] | None = None,
+                         scores: dict[str, dict] | None = None) -> dict:
     """실명 초안에 토큰을 붙여 브라우저 검수용 번들을 만든다.
 
     드라프트의 각 학생에 매핑표의 토큰을 붙인다(브라우저가 나중에 토큰 기준
@@ -2383,8 +2452,15 @@ def build_review_bundle(drafts: dict, mapping: dict, sources: dict | None = None
                     entry["판독주의"] = notes
                 if notes or reading.get("신뢰도") == "낮음":
                     add_reason("LOW_CONFIDENCE", "전사 확인: " + (", ".join(notes) or "신뢰도 낮음"))
-            if token and (memos or {}).get(token):
-                entry["관찰메모"] = reidentify(memos[token], mapping)
+            memo = (memos or {}).get(token) if token else None
+            if memo:
+                entry["관찰메모"] = reidentify(memo, mapping)
+            score = (scores or {}).get(token) if token else None
+            lines = score_lines(score, profile)
+            if lines:
+                entry["채점"] = lines
+            if token and scores is not None and not lines and not memo and 세특.strip():
+                add_reason("NO_EVALUATION", "점수와 관찰 메모 없음")
             if token and (scan_pages or {}).get(token):
                 entry["원본쪽"] = list(scan_pages[token])
 
@@ -2396,7 +2472,7 @@ def build_review_bundle(drafts: dict, mapping: dict, sources: dict | None = None
                 # 승인은 교사만 한다. 초안에 적혀 온 승인 표시는 믿지 않는다.
                 if isinstance(item, dict) and item.get("상태") == "교사승인":
                     item["상태"] = "승인대기"
-            if not entry["예외"]:
+            if not entry["예외"] or entry.get("원문") or memo:
                 # 근거 표시가 없는 문장은 조용히 지나가지 않게 교사가 정할 항목으로 올린다.
                 unpaired += [{"id": f"AUTO-{i}", "세특": sentence, "상태": "승인대기",
                               "설명": "근거 표시가 없는 문장"}
@@ -2445,6 +2521,23 @@ def build_review_bundle(drafts: dict, mapping: dict, sources: dict | None = None
     }
 
 
+def score_lines(score: dict | None, profile: dict | None) -> list[str]:
+    """검수 화면에 보일 채점 결과. '총점 8점 · 중', '자료 해석 8점'처럼 한 줄에 하나씩 적는다."""
+    from verify_seteuk import _band_name
+    if not score:
+        return []
+
+    def shown(value) -> str:
+        return f"{value}점" if isinstance(value, (int, float)) and not isinstance(value, bool) else str(value)
+
+    level = score.get("등급") or _band_name(score, profile)
+    total = score.get("점수")
+    lines = [" · ".join(part for part in (f"총점 {shown(total)}" if total not in (None, "") else "",
+                                          str(level or "")) if part)]
+    lines += [f"{name} {shown(value)}" for name, value in (score.get("요소점수") or {}).items()]
+    return [line for line in lines if line]
+
+
 def _scan_pages_beside(sources_path) -> dict[str, list[str]]:
     """토큰본 옆의 마스킹 요약에서 학생별 마스킹 사본 위치를 쪽 순서로 읽는다(없으면 빈 값)."""
     if not sources_path:
@@ -2477,12 +2570,14 @@ def _cmd_review_bundle(args) -> int:
     sources = _read_json(args.sources) if args.sources else None
     profile = _read_json(args.profile) if args.profile else None
 
-    from verify_seteuk import _texts_by_token
+    from verify_seteuk import _texts_by_token, load_scores
 
     memo_path = Path(args.sources or args.drafts).with_name("관찰메모.json")
     memos = _texts_by_token(memo_path, ("메모",)) if memo_path.is_file() else None
+    score_path = memo_path.with_name("점수.json")
+    scores = load_scores(score_path) if score_path.is_file() else None
     bundle = build_review_bundle(drafts, mapping, sources=sources, profile=profile,
-                                 scan_pages=_scan_pages_beside(args.sources), memos=memos)
+                                 scan_pages=_scan_pages_beside(args.sources), memos=memos, scores=scores)
     _write_json(bundle, args.out)
 
     n = len(bundle["students"])

@@ -44,6 +44,8 @@ python scripts/prepare_activity.py merge-transcriptions --activity "<활동폴�
 스캔·사진 답안은 `serve-mask` → 전사 → `merge-transcriptions` 순서로 처리한다. `mask-pages`는 화면을 열 수 없을 때만 쓴다(학생별 쪽 수가 모두 같아야 하고 이름·학번 칸만 가린다).
 
 - `tokenize-answers`: 표, 학생별 파일, 여러 학생이 든 텍스트 PDF를 읽는다. 학생은 파일 이름의 학번·출석번호·이름이나 쪽 위쪽의 학번·이름으로 정한다. 읽지 못한 파일과 확실하지 않은 쪽은 `경고`에 건수로 나온다. `급우로바꾼이름`은 명단과 같은 성과 이름을 `급우`로 바꾼 횟수다. 이름이 같은 작가나 인물도 바뀌므로 0이 아니면 교사에게 알린다.
+- `tokenize-memo`: `답안없이메모만있는학생`은 명단에 있고 메모도 있지만 답안이 없어 작성 대상에서 빠진 인원이다. 교사가 메모만으로 쓴다고 하면 `--include-unsubmitted`를 붙여 다시 실행한다. 그 학생이 본문이 빈 항목으로 `토큰본.json`에 들어가므로 이어서 `tokenize-score`를 다시 실행한다. `tokenize-answers`를 다시 돌리면 이 항목이 빠지므로 같은 순서를 되풀이한다.
+- `sync-roster`: 준비 화면에서 반을 비운 통합 명단은 `반` 열이나 학번으로 반을 나눈다. 한 반이 평균 5명 미만이면 여러 반에서 모인 수강반으로 보고 나누지 않는다.
 - `serve-mask`: 교사가 답안지 모양과 쪽별 학생을 확정하는 로컬 화면이다. 교사가 확정하거나 취소하면 명령이 끝난다. 다시 확정하면 앞서 만든 사본은 새 사본으로 바뀌므로 전사도 다시 한다. 양식 이름과 칸 좌표는 `~/.seteuk-harness/답안지양식.json`에 저장되어 다른 활동에서도 쓸 수 있다(학생 정보는 담지 않는다).
 - 전사: [전사 지침](transcription-guide.md)의 안내문과 출력 형식을 쓴다.
 - `merge-transcriptions`: 한 학생의 쪽을 번호순으로 잇는다. 같은 쪽의 글이 서로 다르거나 여러 쪽인데 `쪽`이 없으면 멈춘다. 전사에 없는 학생의 기존 `토큰본.json` 항목(타자 답안 등)은 그대로 둔다.
@@ -136,9 +138,10 @@ python scripts/verify_seteuk.py "<작업>/토큰초안_전체.json" --profile "<
 |---|---|
 | `PAIR_NOT_IN_DRAFT`·`PAIR_NOT_IN_SOURCE` FAIL | 짝의 구절이 세특이나 출처에 없음(띄어쓰기 차이는 무시) |
 | `PAIR_TOO_SHORT` FAIL | 구절이 네 글자보다 짧음 |
-| `UNPAIRED_SENTENCE` FAIL | 짝도 `짝없음`도 걸리지 않은 문장 |
+| `UNPAIRED_SENTENCE` FAIL | 짝도 `짝없음`도 걸리지 않은 문장. 답안과 메모가 모두 없는 예외 학생만 WARN |
 | `PAIR_SOURCE_UNCHECKED` WARN | 채점표처럼 원문을 대조할 수 없는 출처 |
 | `REVIEW_NEEDED` WARN | 의미 검수가 필요한 학생. 결과가 없으면 저장이 막힘 |
+| `SEMANTIC_REVIEW_STALE` FAIL | 의미 검수 뒤에 세특, 짝, 평가구조, 점수, 메모 가운데 하나가 바뀜 |
 | `RESTRICTED_TERM` WARN | 기재가 제한될 수 있는 말. 고칠지는 교사가 정함 |
 
 ### 의미 검수
@@ -157,7 +160,7 @@ python scripts/manage_run.py merge-review --drafts "<작업>/토큰초안_전체
 python scripts/verify_seteuk.py "<작업>/토큰초안_검수.json" --profile "<작업>/활동프로파일.json" --sources "<작업>/토큰본.json" --memos "<작업>/관찰메모.json" --require-semantic-review
 ```
 
-결과 파일이 여럿이면 `--review`를 반복한다. 검수할 학생이 없어도 `{"students": []}`를 합쳐 `토큰초안_검수.json`을 만든다. 합칠 때 검수한 내용의 지문이 남으므로, 그 뒤에 세특이나 짝을 고치면 `SEMANTIC_REVIEW_STALE`로 막힌다. 고친 학생만 다시 검수해 합친다.
+결과 파일이 여럿이면 `--review`를 반복한다. 검수할 학생이 없어도 `{"students": []}`를 합쳐 `토큰초안_검수.json`을 만든다. 합칠 때 검수한 내용의 지문이 남으므로, 그 뒤에 세특이나 짝을 고치거나 평가구조·점수·메모가 바뀌면 `SEMANTIC_REVIEW_STALE`로 막힌다. 해당 학생만 다시 검수해 합친다.
 
 ### 실명 저장
 

@@ -315,3 +315,53 @@ def test_errors_never_print_student_file_names(tmp_path):
                               capture_output=True, text=True, encoding="utf-8", cwd=tmp_path)
         assert proc.returncode != 0, script
         act.assert_anonymous(proc.stdout + proc.stderr)
+
+
+def test_student_with_only_a_memo_is_written_when_the_teacher_decides(two_classes):
+    act = two_classes
+    path = act.root / "빗물 답안.xlsx"
+    answers = load_workbook(path)
+    answers["2반"].delete_rows(3)  # 10202는 답안을 내지 않았다
+    answers.save(path)
+    shutil.rmtree(act.out)
+    act.prepare()
+    memo = ("prepare_activity", "tokenize-memo", "--activity", act.root, "--column", "관찰 메모")
+    first = json.loads(act.run(*memo))
+    assert (first["수집건수"], first["답안없이메모만있는학생"], first["작성대상에넣음"]) == (3, 1, False)
+    second = json.loads(act.run(*memo, "--include-unsubmitted"))
+    assert second["수집건수"] == 4 and second["작성대상에넣음"]
+    act.run(*memo, "--include-unsubmitted")  # 되풀이해도 늘어나지 않는다
+    assert len(read(act.work / "토큰본.json")["items"]) == 4
+
+    act.tokenize_score("총점")
+    act.plan()
+    assert act.prepare_groups()["students_without_evaluation"] == 0
+
+    def draft(item):
+        if item["본문"]:
+            return draft_from(item)
+        return {"토큰": item["토큰"], "세특": f"{OPENING} 발표에서 질문에 답함.", "예외": True, "짝없음": [],
+                "짝": [{"id": "P01", "출처": "관찰 메모", "세특": "발표에서 질문에 답함", "원문": "발표에서 질문에 답함"}]}
+
+    merged = act.semantic_review(act.save_groups(draft))
+    act.finalize(merged)
+    act.save_draft(4)
+    students = act.review_bundle()["students"]
+    assert len(students) == 4
+    alone = next(s for s in students if not s.get("원문"))
+    assert alone["관찰메모"] == "발표에서 질문에 답함" and alone["채점"][0].startswith("총점 12점")
+
+
+def test_changed_scores_need_a_new_semantic_review(two_classes):
+    act = two_classes
+    act.tokenize_score("총점")
+    act.plan()
+    act.prepare_groups()
+    merged = act.semantic_review(act.save_groups(draft_from))
+    scores = act.work / "점수.json"
+    act.verify_tokens(merged)
+    data = read(scores)
+    data["items"][0]["점수"] = 3
+    write(scores, data)
+    assert "SEMANTIC_REVIEW_STALE" in act.verify_tokens(merged, code=1)
+    assert "SEMANTIC_REVIEW_STALE" in act.finalize(merged, code=1)

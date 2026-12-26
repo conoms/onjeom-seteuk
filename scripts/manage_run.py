@@ -634,11 +634,15 @@ def merge_review(args) -> dict:
 
     지문이 있어야 검수 뒤에 세특이나 짝이 바뀐 학생을 가려낼 수 있다.
     """
-    from verify_seteuk import review_fingerprint
+    from verify_seteuk import _texts_by_token, load_scores, review_basis, review_fingerprint
     drafts_path, out_path = Path(args.drafts).resolve(), Path(args.out).resolve()
     verify_managed_artifact_path(out_path, drafts_path, "토큰초안", "FINAL_ARTIFACT_PATH_UNMANAGED")
     drafts = load_json(drafts_path)
     students = {record_token(record): record for record in records_from(drafts)}
+    work = drafts_path.parent
+    profile = load_json(work / "활동프로파일.json") if (work / "활동프로파일.json").is_file() else {}
+    scores = load_scores(work / "점수.json") if (work / "점수.json").is_file() else {}
+    memos = _texts_by_token(work / "관찰메모.json", ("메모",)) if (work / "관찰메모.json").is_file() else {}
     done = set()
     for name in args.review:
         path = Path(name).resolve()
@@ -654,6 +658,7 @@ def merge_review(args) -> dict:
             done.add(token)
             students[token]["의미검수"] = record["의미검수"]
             students[token]["의미검수지문"] = review_fingerprint(students[token])
+            students[token]["의미검수기준"] = review_basis(profile, scores.get(token), memos.get(token))
     atomic_write_json(out_path, drafts)
     verdicts = Counter(str(item.get("verdict")) for token in done
                        for item in students[token]["의미검수"] if isinstance(item, dict))

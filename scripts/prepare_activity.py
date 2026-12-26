@@ -311,7 +311,7 @@ def _table_sources(path: Path, root: Path, include_private: bool) -> list[dict]:
             "relative_paths": [relative], "sheet": sheet_name,
             "class_label": class_label or "", "suggested_roles": roles,
             "student_count": len(students), "file_count": 1,
-            "warnings": list(result.get("확인사유", [])),
+            "warnings": ([f"학번은 있지만 이름을 읽지 못한 학생 {result['이름못읽음']}명"] if result.get("이름못읽음") else []),
         }
         if include_private:
             source["_students"] = students
@@ -477,6 +477,8 @@ def _merge_students(sources: list[dict]) -> tuple[dict[str, dict], list[str]]:
             origin = raw.get("출처") or source.get("display_name", "")
             student = {"학번": sid, "이름": str(raw.get("이름") or "").strip(),
                        "출처": origin, "출처들": [origin]}
+            if raw.get("반"):
+                student["반"] = raw["반"]
             if sid not in merged:
                 merged[sid] = student
                 continue
@@ -1070,15 +1072,23 @@ def _roster_from_manifest(root: Path, manifest: dict) -> dict:
     class_names: list[str] = []
     for idx, cls in enumerate(manifest.get("반별연결", []), start=1):
         safe_cls = _safe_class_name(cls.get("반", ""), idx)
-        if safe_cls not in class_names:
-            class_names.append(safe_cls)
-        for s in cls.get("대상학생", []):
+        members = cls.get("대상학생", [])
+        # 준비 화면에서 반을 적지 않은 통합 명단은 반 열이나 학번으로 나눈다.
+        own = {}
+        if safe_cls in {"전체", "반 미지정"}:
+            own = {s.get("학번"): s["반"] for s in pseudonymize.keep_whole_classes([
+                {"학번": s.get("학번"), "반": s.get("반") or class_from_student_id(s.get("학번")) or ""}
+                for s in members]) if s.get("반")}
+        for name in dict.fromkeys(own.values()) if own else [safe_cls]:
+            if name not in class_names:
+                class_names.append(name)
+        for s in members:
             sid = normalize_student_id(s.get("학번"))
             name = str(s.get("이름") or "").strip()
             if not sid or sid in seen_ids:
                 continue
             seen_ids.add(sid)
-            students.append({"학번": sid, "이름": name, "반": safe_cls})
+            students.append({"학번": sid, "이름": name, "반": own.get(s.get("학번"), safe_cls)})
     return {
         "students": students,
         "방식": "활동준비실",
@@ -1430,16 +1440,36 @@ def tokenize_score_from_manifest(
     }
 
 
-def tokenize_memo_from_manifest(activity_dir, column: str | None = None) -> dict:
-    """활동준비(로컬전용).json의 observation(없으면 evaluation) 자료에서 관찰 메모를 토큰화한다."""
+def _add_students_without_answer(work: Path, roster: dict, mapping: dict, sids: set[str]) -> dict:
+    """답안은 없고 관찰 메모만 있는 학생에게 토큰을 주고, 본문이 빈 항목으로 토큰본에 넣는다."""
+    out_path = work / "토큰본.json"
+    data = pseudonymize._read_json(out_path) if out_path.is_file() else {"items": []}
+    mapping = pseudonymize.issue_tokens(roster, sorted(sids), existing=mapping)
+    present = {item.get("토큰") for item in data["items"]}
+    for student in roster.get("students", []):
+        sid = normalize_student_id(student.get("학번"))
+        if sid in sids and mapping["map"][sid] not in present:
+            data["items"].append({"토큰": mapping["map"][sid], "반": student.get("반") or "", "본문": "", "답안없음": True})
+    pseudonymize._write_json(mapping, work / "매핑.json")
+    pseudonymize._write_json(data, out_path)
+    return mapping
+
+
+def tokenize_memo_from_manifest(activity_dir, column: str | None = None, include_unsubmitted: bool = False) -> dict:
+    """활동준비(로컬전용).json의 observation(없으면 evaluation) 자료에서 관찰 메모를 토큰화한다.
+
+    답안이 없는 학생의 메모는 인원만 알린다. 교사가 메모만으로 쓰겠다고 하면
+    include_unsubmitted로 다시 실행해 작성 대상에 넣는다.
+    """
     root, manifest = _load_manifest_or_raise(activity_dir)
     work = _work_dir(root)
     roster = _load_roster(root)
-    mapping = pseudonymize._read_json(work / "매핑.json")
+    mapping = pseudonymize.load_mapping(work / "매핑.json") or {"map": {}}
     targets = _assigned_files(root, manifest, "observation") or _assigned_files(root, manifest, "evaluation")
     if not targets:
         raise ValueError("관찰 메모를 읽을 자료가 준비실에 연결되어 있지 않습니다.")
 
+    collected: list[tuple[str, str]] = []
     merged: dict[str, list[str]] = defaultdict(list)
     unread = excluded = replaced_names = 0
     for _, path, sheet in targets:
@@ -1451,15 +1481,21 @@ def tokenize_memo_from_manifest(activity_dir, column: str | None = None) -> dict
         if pairs is None:
             unread += 1
             continue
-        for sid, memo in pairs:
-            token = mapping.get("map", {}).get(str(sid))
-            if not token:
-                excluded += 1
-                continue
-            masked, warned = pseudonymize.pseudonymize_text(str(memo), roster, mapping, owner_id=str(sid))
-            replaced_names += pseudonymize.replaced_name_count(warned)
-            if masked not in merged[token]:
-                merged[token].append(masked)
+        collected += [(normalize_student_id(sid) or "", str(memo)) for sid, memo in pairs if str(memo).strip()]
+
+    listed = {normalize_student_id(s.get("학번")) for s in roster.get("students", [])}
+    without_answer = {sid for sid, _ in collected if sid in listed and sid not in mapping["map"]}
+    if include_unsubmitted and without_answer:
+        mapping = _add_students_without_answer(work, roster, mapping, without_answer)
+    for sid, memo in collected:
+        token = mapping["map"].get(sid)
+        if not token:
+            excluded += sid not in listed
+            continue
+        masked, warned = pseudonymize.pseudonymize_text(memo, roster, mapping, owner_id=sid)
+        replaced_names += pseudonymize.replaced_name_count(warned)
+        if masked not in merged[token]:
+            merged[token].append(masked)
 
     # 한 학생의 메모가 여러 파일·시트·행에 있으면 모두 남긴다.
     items = [{"토큰": token, "메모": "\n".join(memos)} for token, memos in merged.items()]
@@ -1470,7 +1506,9 @@ def tokenize_memo_from_manifest(activity_dir, column: str | None = None) -> dict
         "수집건수": len(items),
         "메모수": sum(len(memos) for memos in merged.values()),
         "읽지못한자료": unread,
-        "제외_매핑없음": excluded,
+        "제외_명단없음": excluded,
+        "답안없이메모만있는학생": len(without_answer),
+        "작성대상에넣음": bool(include_unsubmitted and without_answer),
         "급우로바꾼이름": replaced_names,
         "학번유출": 0,
         "저장경로": str(out_path),
@@ -2352,6 +2390,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     command = add("tokenize-memo", "준비실에 연결된 관찰 메모를 로컬에서 토큰화한다")
     command.add_argument("--column", help="메모 열(문자 또는 헤더 이름)")
+    command.add_argument("--include-unsubmitted", action="store_true",
+                         help="답안 없이 메모만 있는 학생도 작성 대상에 넣는다(교사가 정한 뒤에만)")
 
     command = add("mask-pages", "스캔 PDF/이미지 답안을 로컬에서 렌더링·마스킹하고 대조 화면을 만든다")
     command.add_argument("--class-label", help="특정 반만 처리할 때 지정(예: 2-1)")
@@ -2410,7 +2450,8 @@ def main(argv=None) -> int:
             "tokenize-score": lambda: tokenize_score_from_manifest(
                 args.activity, column=args.column, element_columns=args.element_column,
                 grade_column=args.grade_column, sum_columns=args.sum_columns),
-            "tokenize-memo": lambda: tokenize_memo_from_manifest(args.activity, column=args.column),
+            "tokenize-memo": lambda: tokenize_memo_from_manifest(
+                args.activity, column=args.column, include_unsubmitted=args.include_unsubmitted),
             "mask-pages": lambda: mask_pages_from_manifest(
                 args.activity, class_filter=args.class_label, mask_boxes=args.mask_box,
                 pages_per_student=args.pages_per_student, dpi=args.dpi, preview_only=args.preview,

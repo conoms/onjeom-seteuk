@@ -5,7 +5,8 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from pseudonymize import build_review_bundle
-from verify_seteuk import review_fingerprint, review_risks, verify_token_drafts
+from verify_seteuk import (bare_clauses, review_basis, review_fingerprint, review_risks,
+                           validate_pair_coverage, verify_token_drafts)
 
 
 PROFILE = {
@@ -194,3 +195,53 @@ def test_review_bundle_preserves_pairs_and_normalizes_unpaired_and_reasons():
     assert any(reason["code"] == "LEAP" and reason["pair_id"] == "P1"
                for reason in structured)
     assert saved["우선검토"]
+
+
+def written(text, *pairs, **more):
+    return {"토큰": "S-AB12", "세특": text, "짝없음": [],
+            "짝": [{"id": f"P{i}", "출처": source, "세특": claim, "원문": quote}
+                  for i, (claim, quote, source) in enumerate(pairs, 1)], **more}
+
+
+def test_activity_added_after_the_evidence_is_caught():
+    pair = ("작품의 배경을 정리하고", "작품의 배경을 정리했다", "답안")
+    added = written("작품의 배경을 정리하고, 모둠장으로 토론을 이끌며 설문을 진행함.", pair)
+    assert bare_clauses(added) == 1
+    assert "근거 표시 없이 덧붙인 서술" in review_risks(added, answer="작품의 배경을 정리했다")
+    linked = written("이를 비교하여, 작품의 배경을 정리하고 있음.", pair)
+    assert bare_clauses(linked) == 0
+
+
+def test_quote_that_shares_nothing_with_the_claim_is_caught():
+    reason = "원문과 겹치는 말이 없는 근거"
+    assert reason in review_risks(written("설문을 진행함.", ("설문을 진행함", "배경이 낯설었다", "답안")), answer="배경이 낯설었다")
+    assert reason not in review_risks(written("설문을 진행함.", ("설문을 진행함", "설문을 했다", "답안")), answer="설문을 했다")
+    assert reason not in review_risks(written("충실히 해석함.", ("충실히 해석함", "총점 18", "채점표")), answer="읽었다")
+
+
+def test_praise_is_weighed_against_the_teacher_score():
+    text = written("깊이 있게 작품을 해석함.", ("작품을 해석함", "작품을 해석했다", "답안"))
+    profile = {"평가구조": {"총점구간": {"상": 16, "중": 10, "하": 0}}}
+    low = "낮은 수준으로 평가한 학생의 칭찬"
+    assert low in review_risks(text, answer="작품을 해석했다", score={"점수": 6}, profile=profile)
+    assert low not in review_risks(text, answer="작품을 해석했다", score={"점수": 12}, profile=profile)
+    assert low in review_risks(text, answer="작품을 해석했다", score={"등급": "미흡"})
+    for word in ("빼어난", "출중한", "경이로운"):
+        assert "강한 평가 표현" in review_risks(written(f"{word} 해석을 보임.", ("해석을 보임", "해석했다", "답안")))
+
+
+def test_exempt_mark_does_not_excuse_a_student_with_material():
+    student_ = written("모둠장으로 토론을 이끌며 설문을 진행함.", 예외=True)
+    assert validate_pair_coverage(student_)[0][0] == "WARN"
+    assert validate_pair_coverage(student_, has_material=True)[0][0] == "FAIL"
+    assert not review_risks(student_)
+    assert review_risks(written("탁월한 해석을 보임.", 예외=True), answer="해석했다")
+
+
+def test_review_is_stale_after_the_rubric_changes():
+    value = student()
+    value["의미검수지문"] = review_fingerprint(value)
+    value["의미검수기준"] = review_basis(PROFILE, None, None)
+    assert "SEMANTIC_REVIEW_STALE" not in issue_codes(report_for(value))
+    changed = {**PROFILE, "평가구조": {**PROFILE["평가구조"], "판정출처": "총점"}}
+    assert "SEMANTIC_REVIEW_STALE" in issue_codes(report_for(value, changed))

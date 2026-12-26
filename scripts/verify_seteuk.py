@@ -19,9 +19,9 @@ DEFAULT_RULES = {
     "금지문자패턴": "[·\\-<>\"“”‘’*※①-⑳#&@]",
     "기재확인어": {
         "챗GPT": "생성형 인공지능", "ChatGPT": "생성형 인공지능", "제미나이": "생성형 인공지능",
-        "유튜브": "온라인 영상 자료", "넷플릭스": "온라인 영상 자료", "네이버": "포털 사이트",
-        "구글": "포털 사이트", "카카오톡": "메신저", "인스타그램": "사회 관계망 서비스",
-        "페이스북": "사회 관계망 서비스", "틱톡": "사회 관계망 서비스",
+        "유튜브": "온라인 영상 자료", "넷플릭스": "온라인 영상 자료", "네이버": "포털사이트",
+        "구글": "포털사이트", "카카오톡": "메신저 앱", "인스타그램": "SNS",
+        "페이스북": "SNS", "틱톡": "SNS",
     },
     "기재확인패턴": ["[가-힣]{2,}대학교", "토익|토플|텝스|한국사능력검정", "경시대회|올림피아드",
                "최우수상|우수상|장려상|금상(?!첨화)|(?:은상|동상|대상)을? ?수상", "모의고사|모의평가",
@@ -304,12 +304,16 @@ def unpaired_sentences(student: dict) -> list[str]:
     return missing
 
 
-def validate_pair_coverage(student: dict) -> list[tuple[str, str, str]]:
-    """근거 표시가 없는 문장을 막는다. 예외 학생(미제출 등)은 알리기만 한다."""
+def validate_pair_coverage(student: dict, has_material: bool = False) -> list[tuple[str, str, str]]:
+    """근거 표시가 없는 문장을 막는다.
+
+    예외 표시는 작성한 모델이 붙인다. 답안이나 메모가 있는 학생(has_material)은 예외라도
+    막고, 자료가 없는 미제출 학생만 알리고 지나간다.
+    """
     count = len(unpaired_sentences(student))
     if not count:
         return []
-    level = "WARN" if student.get("예외") else "FAIL"
+    level = "WARN" if student.get("예외") and not has_material else "FAIL"
     return [(level, "UNPAIRED_SENTENCE",
              f"근거 표시가 없는 문장 {count}개 — 짝을 붙이거나, 근거가 없으면 "
              "짝없음에 그 구절을 적어 교사가 정하게 하세요")]
@@ -327,10 +331,44 @@ def _structured_review_targets(student: dict) -> list[dict]:
     return targets
 
 
+def bare_clauses(student: dict) -> int:
+    """쉼표로 이어 붙인 절 가운데 근거 표시가 전혀 없는 절의 수.
+
+    문장 앞쪽에만 짝을 달고 뒤에 다른 활동을 덧붙이면 문장 단위 검사로는 보이지 않는다.
+    """
+    draft = _span_text(student.get("세특", ""))
+    covered = [False] * len(draft)
+    for key in ("짝", "짝없음"):
+        entries = student.get(key)
+        for item in entries if isinstance(entries, list) else []:
+            claim = _span_text((item.get("세특") or item.get("내용")) if isinstance(item, dict) else item)
+            start = draft.find(claim) if len(claim) >= PAIR_MIN_CHARS else -1
+            if start >= 0:
+                covered[start:start + len(claim)] = [True] * len(claim)
+    count = position = 0
+    for sentence in split_sentences(student.get("세특", "")):
+        clauses = [_span_text(part) for part in re.split(r"(?<=,)\s+", sentence)]
+        for clause in clauses:
+            end = position + len(clause)
+            count += len(clauses) > 1 and len(clause) >= CLAUSE_MIN_CHARS and not any(covered[position:end])
+            position = end
+    return count
+
+
+def _shares_words(left, right) -> bool:
+    """두 구절에 이어진 두 글자가 하나라도 겹치는지 본다."""
+    def grams(text) -> set[str]:
+        words = re.findall(r"[가-힣A-Za-z0-9]+", str(text or ""))
+        return {word[i:i + 2] for word in words for i in range(len(word) - 1)}
+    return bool(grams(left) & grams(right))
+
+
+CLAUSE_MIN_CHARS = 10  # 공백을 뺀 길이. '이를 비교하여,' 같은 이음말은 세지 않는다
 STRONG_PRAISE = re.compile(
-    r"탁월|뛰어[나난남]|독보|압도적|완벽|비범|천재|타의 추종|최고(?!\s*(?:기온|온도|점|값|치|속도|기록|높이|차))")
+    r"탁월|뛰어[나난남]|빼어[나난남]|경이로|출중|월등|발군|독보|압도적|완벽|비범|천재|타의 추종|최고(?!\s*(?:기온|온도|점|값|치|속도|기록|높이|차))")
 GROWTH_CLAIM = re.compile(r"성장(?:함|하|한|을|이 )|향상|발전(?:함|하|한|된|시[키킨킴])|나아[지진짐]")
-ANY_PRAISE = re.compile(r"우수|훌륭|돋보|인상적|뛰어[나난남]|탁월")
+ANY_PRAISE = re.compile(r"우수|훌륭|돋보|인상적|뛰어[나난남]|탁월|깊이 있|통찰")
+LOW_GRADE = re.compile(r"하|[DEF]|미흡|노력\s*요함|기초\s*미달|부족")
 
 
 def _score_text(score: dict | None) -> str:
@@ -360,6 +398,20 @@ def _band_name(score: dict | None, profile: dict | None) -> str | None:
     return max(reached)[1] if reached else None
 
 
+def _is_lowest(score: dict | None, profile: dict | None) -> bool:
+    """교사가 가장 낮은 수준으로 평가한 학생인지 본다. 등급 이름이나 총점구간으로 알 수 있을 때만 참이다."""
+    grade = str((score or {}).get("등급") or "").strip()
+    if grade:
+        return bool(LOW_GRADE.fullmatch(grade))
+    structure = (profile or {}).get("평가구조")
+    bands = structure.get("총점구간") if isinstance(structure, dict) else None
+    total = (score or {}).get("점수")
+    if not isinstance(bands, dict) or isinstance(total, bool) or not isinstance(total, (int, float)):
+        return False
+    lows = sorted(v for v in bands.values() if isinstance(v, (int, float)) and not isinstance(v, bool))
+    return len(lows) > 1 and total < lows[1]
+
+
 def _numbers(text: str) -> set[str]:
     return {number.rstrip("0").rstrip(".") if "." in number else number
             for number in re.findall(r"\d+(?:\.\d+)?", str(text or "").replace(",", ""))}
@@ -387,8 +439,16 @@ def review_risks(student: dict, profile: dict | None = None, answer: str | None 
         risks.append("성장·향상 서술")
     if evaluation_known and not score and not memo and ANY_PRAISE.search(plain):
         risks.append("평가 자료가 없는 학생의 평가 표현")
-    if student.get("예외"):
+    if _is_lowest(score, profile) and ANY_PRAISE.search(plain) and "강한 평가 표현" not in risks:
+        risks.append("낮은 수준으로 평가한 학생의 칭찬")
+    if student.get("예외") and not (answer or memo):
         return risks
+    if bare_clauses(student):
+        risks.append("근거 표시 없이 덧붙인 서술")
+    pairs = [p for p in student.get("짝") or [] if isinstance(p, dict)] if isinstance(student.get("짝"), list) else []
+    if any(p.get("세특") and p.get("원문") and not _shares_words(p["세특"], p["원문"]) for p in pairs
+           if MEMO_SOURCE.search(str(p.get("출처") or "")) or not EVALUATION_SOURCE.search(str(p.get("출처") or ""))):
+        risks.append("원문과 겹치는 말이 없는 근거")
     if student.get("짝없음"):
         risks.append("근거를 찾지 못한 구절")
     if answer is not None:
@@ -415,6 +475,24 @@ def review_fingerprint(student: dict) -> str:
     import hashlib
     seen = [student.get("세특"), student.get("짝") or [], student.get("짝없음") or []]
     return hashlib.sha256(json.dumps(seen, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def review_basis(profile: dict | None, score: dict | None, memo: str | None) -> dict[str, str]:
+    """의미 검수가 기준으로 삼은 평가구조, 점수, 메모의 지문. 초안이 그대로여도 이것이 바뀌면 다시 검수한다."""
+    import hashlib
+    parts = {"평가구조": (profile or {}).get("평가구조"), "점수": score, "메모": memo}
+    return {name: hashlib.sha256(json.dumps(value or None, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+            for name, value in parts.items()}
+
+
+def validate_review_basis(student: dict, basis: dict[str, str]) -> list[tuple[str, str, str]]:
+    """의미 검수 뒤에 평가 기준이 바뀌었으면 막는다. basis에는 이번 실행에서 읽은 자료만 담는다."""
+    seen = student.get("의미검수기준")
+    if not isinstance(seen, dict):
+        return []
+    changed = [name for name, mark in basis.items() if name in seen and seen[name] != mark]
+    return [("FAIL", "SEMANTIC_REVIEW_STALE",
+             f"의미 검수 뒤에 {', '.join(changed)}이(가) 바뀌었습니다. 이 학생만 다시 검수하세요")] if changed else []
 
 
 def validate_review_freshness(student: dict, required: bool) -> list[tuple[str, str, str]]:
@@ -864,6 +942,10 @@ def verify_token_drafts(drafts: dict, profile: dict,
             )
             issues += validate_review_freshness(
                 student, required=bool(risks) or student.get("의미검수대상") is True)
+            basis = review_basis(profile, (scores or {}).get(token), (memos or {}).get(token))
+            issues += validate_review_basis(student, {
+                name: mark for name, mark in basis.items()
+                if name == "평가구조" or (scores if name == "점수" else memos) is not None})
             if risks and not student.get("의미검수") and not require_semantic_review:
                 issues.append(("WARN", "REVIEW_NEEDED", f"의미 검수 필요: {', '.join(risks)}"))
             issues += validate_evaluation_contract(student, profile)
@@ -873,7 +955,8 @@ def verify_token_drafts(drafts: dict, profile: dict,
                     answer=None if sources is None else sources.get(token, ""),
                     memo=None if memos is None else memos.get(token, ""),
                 )
-                issues += validate_pair_coverage(student)
+                issues += validate_pair_coverage(
+                    student, has_material=bool((sources or {}).get(token) or (memos or {}).get(token)))
             # DUP_TOKEN은 형식이 유효한 토큰끼리만 본다 — 오염 값을 집합에 넣는
             # 것 자체가 비교·출력 경로를 만들고, 그 중복은 TOKEN_INVALID가 잡는다.
             if (ci, si) not in invalid:

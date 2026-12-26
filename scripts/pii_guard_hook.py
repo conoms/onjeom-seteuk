@@ -70,7 +70,10 @@ REFERENCE_SUFFIXES = {".pdf", ".hwp", ".hwpx", ".docx", ".doc", ".odt", ".rtf", 
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".bmp", ".gif", ".tif", ".tiff"}
 # '세특 결과'에서 AI가 여는 것은 토큰으로 된 JSON과 마스킹 사본뿐이다. 이름을 바꾼 엑셀도 막는다.
 OUTPUT_BLOCKED_SUFFIXES = RAW_DATA_SUFFIXES - IMAGE_SUFFIXES - {".json", ".jsonl", ".txt"}
-REFERENCE_NAME_RE = re.compile(r"안내|루브릭|평가기준|채점기준|평가계획|^requirements\.txt$")
+REFERENCE_NAME_RE = re.compile(r"안내|루브릭|평가기준|채점기준|평가계획|참고문헌|^requirements\.txt$")
+# 안내문류 이름이라도 이 낱말이 있으면 학생이 쓴 글일 수 있다.
+STUDENT_WORK_RE = re.compile(r"답안|제출|응답|명단|명렬|채점표|성적|학생\s*(?:글|작품|활동지)|소감문|감상문")
+NOTE_SUFFIXES = {".md", ".markdown"}
 PRIVATE_ROLES = {"population", "answer", "evaluation", "observation"}
 
 ACTIVITY_MARKER = ".세특활동진행중.json"
@@ -186,7 +189,10 @@ CONTENT_KEYS = ("Content", "content", "Replacement", "new_string", "patch", "inp
 
 # 위키 오염 패턴 (토큰 S-XXXX 또는 5자리 학번)
 WIKI_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])S-[A-F0-9]{4}(?![A-Za-z0-9])")  # 토큰 뒤에 조사가 붙어도 잡는다
-WIKI_STUDENT_ID_RE = re.compile(r"(?<![0-9\-])[1-3](?:0[1-9]|1[0-9])(?:0[1-9]|[1-3][0-9])(?![0-9\-])")
+# '10125원', '11023건'처럼 단위가 바로 붙은 수는 학번으로 보지 않는다.
+WIKI_STUDENT_ID_RE = re.compile(
+    r"(?<![0-9\-])[1-3](?:0[1-9]|1[0-9])(?:0[1-9]|[1-3][0-9])(?![0-9\-])"
+    r"(?!(?:원|건|바이트|자|회|걸음|미터|초)(?:[을를이가은는의]?(?![가-힣])))")
 
 VERIFY_STAMP_NAME = ".review_diff_verified.json"
 
@@ -307,8 +313,10 @@ def _raw_file_reason(path: Path) -> str | None:
     if root is None:
         return None
     name = _nfc(path.name)
-    private = any(pat.search(name) for pat in ACTIVITY_RAW_PII_PATTERNS)
     suffix = path.suffix.lower()
+    student_work = bool(STUDENT_WORK_RE.search(name))
+    private = any(pat.search(name) for pat in ACTIVITY_RAW_PII_PATTERNS) or (
+        suffix in NOTE_SUFFIXES and student_work and not _in_output(path, root))
     guarded = suffix in RAW_DATA_SUFFIXES and (
         suffix not in {".json", ".jsonl"} or _active_root(path) is not None)
     if not private and not _in_output(path, root) and guarded:
@@ -328,7 +336,7 @@ def _raw_file_reason(path: Path) -> str | None:
         # 준비가 끝났으면 교사가 정한 역할을 따른다. 역할이 없거나 나중에 넣은 파일과
         # 준비 전의 파일은 안내문류만 연다.
         private = (bool(roles & PRIVATE_ROLES) if prepared and roles
-                   else not (REFERENCE_NAME_RE.search(name) and suffix in REFERENCE_SUFFIXES))
+                   else student_work or not (REFERENCE_NAME_RE.search(name) and suffix in REFERENCE_SUFFIXES))
     if not private:
         return None
     return (
@@ -513,7 +521,32 @@ def _split_segments(cmd: str) -> list[tuple[str, bool]]:
 
 
 def _words(segment: str) -> list[str]:
-    return [a or b or c for a, b, c in re.findall(r"\"([^\"]*)\"|'([^']*)'|([^\s\"']+)", segment)]
+    """셸처럼 낱말을 나눈다. "폴더"/*.json처럼 따옴표에 붙은 글자와 '\\ '로 적은 띄어쓰기는 한 낱말이다."""
+    return [re.sub(r"\"([^\"]*)\"|'([^']*)'|[\\`]( )", lambda m: m[1] or m[2] or m[3] or "", word)
+            for word in re.findall(r"(?:\"[^\"]*\"|'[^']*'|[\\`] |[^\s\"'])+", segment)]
+
+
+def _path_words(segment: str) -> list[str]:
+    """경로일 수 있는 낱말. 괄호나 --옵션= 뒤에 붙은 따옴표 안의 글도 따로 꺼낸다."""
+    pieces = [a or b or c for a, b, c in re.findall(r"\"([^\"]*)\"|'([^']*)'|([^\s\"']+)", segment)]
+    return list(dict.fromkeys([*_words(segment)[1:], *pieces[1:],
+                               *(w.split("=", 1)[1] for w in _words(segment)[1:] if re.match(r"-[\w-]+=.", w))]))
+
+
+ASSIGN_RE = re.compile(
+    r"(?:^|(?<=[;\n&|{(])|(?<=\bexport )|(?<=\bdo )|(?<=\bset ))\s*\$?([A-Za-z_]\w*)\s*=\s*"
+    r"(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;\"'|&$()]+))")
+
+
+def _expand_variables(cmd: str) -> str:
+    """같은 명령 안에서 정한 변수를 값으로 바꾼다. W="세특 결과"; cat "$W"/*.json 같은 모양을 풀기 위해서다."""
+    values = {name: a or b or c for name, a, b, c in ASSIGN_RE.findall(cmd)}
+    for _ in range(3):
+        for name, value in values.items():
+            cmd = re.sub(rf"\$(?:\{{{name}\}}|{name}(?!\w))(?!\s*=(?!=))", lambda _m, v=value: v, cmd)
+        if len(cmd) > 200_000:
+            break
+    return cmd
 
 
 def _shell_path(word: str, cwd: Path) -> Path:
@@ -529,6 +562,20 @@ def check_shell_command(cmd: str, cwd_str: str) -> str | None:
         return None
     cwd = Path(_nfc(cwd_str)) if cwd_str else Path.cwd()
     cmd = _nfc(cmd)
+    reason = _check_command(cmd, cwd)
+    expanded = _expand_variables(cmd)
+    if reason or expanded == cmd:
+        return reason
+    # 이름을 변수 여러 개로 나눠 이어 붙인 경우까지 본다.
+    joined = re.sub(r"[\"'\s+()]", "", expanded)
+    if (SHELL_ALWAYS_SENSITIVE.search(joined) and not SHELL_ALWAYS_SENSITIVE.search(cmd)
+            and not any(_is_exempt(text, cwd) for text, _ in _split_segments(cmd))
+            and _refers_to_seteuk_folder(expanded, cwd)):
+        return "개인정보 보호 차단: 변수로 나눠 적은 민감 파일 이름을 셸 명령에서 쓸 수 없습니다. 공식 로컬 CLI만 사용하세요."
+    return _check_command(expanded, cwd)
+
+
+def _check_command(cmd: str, cwd: Path) -> str | None:
     for encoded in ENCODED_COMMAND_RE.findall(cmd):
         try:
             plain = base64.b64decode(encoded, validate=True).decode("utf-16-le")
@@ -541,6 +588,8 @@ def check_shell_command(cmd: str, cwd_str: str) -> str | None:
     segments = _split_segments(cmd)
     listed: list[Path] = []
     for index, (segment, piped) in enumerate(segments):
+        # 반복문과 조건문 안의 명령도 그대로 실행되는 명령이다.
+        segment = re.sub(r"^\s*(?:(?:do|then|else|if|elif|while|until|!|\{)\s+)+", "", segment)
         feeds = index + 1 < len(segments) and segments[index + 1][1]
         if not piped:
             listed = []
@@ -572,7 +621,7 @@ def _is_exempt(segment: str, cwd: Path) -> bool:
     if "$(" in segment or "<(" in segment or re.search(r"`[^`]+`", segment):
         return False
     if TEST_RUN_RE.search(segment):
-        return True
+        return not _names_activity_file(segment, cwd)
     match = OFFICIAL_CLI_RE.search(segment)
     if not match:
         return False
@@ -585,13 +634,25 @@ def _is_exempt(segment: str, cwd: Path) -> bool:
         return False
 
 
+def _names_activity_file(segment: str, cwd: Path) -> bool:
+    """시험 명령에 활동 폴더의 파일이나 폴더가 적혀 있는지 본다. 시험 도구도 받은 파일을 읽어 화면에 낸다."""
+    for word in _path_words(segment):
+        try:
+            path = _shell_path(word.split("::")[0], cwd) if 0 < len(word) < 400 else None
+            if path is not None and path.exists() and _in_seteuk_folder(path) and not _is_skill_source_path(str(path)):
+                return True
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return False
+
+
 def _listed_folders(segment: str, cwd: Path) -> list[Path]:
     """목록을 보는 명령이 훑는 폴더."""
     if _command_name(segment) not in LISTING_COMMANDS:
         return []
     folders = []
-    for word in _words(segment)[1:]:
-        if word.startswith("-") or len(word) > 400:
+    for word in _path_words(segment):
+        if not word or word.startswith("-") or len(word) > 400:
             continue
         try:
             path = _shell_path(re.split(r"[*?\[]", word)[0] or ".", cwd)
@@ -658,13 +719,19 @@ def _copy_reason(words: list[str], cwd: Path) -> str | None:
         return None
     try:
         remote = re.match(r"^[\w.@-]{2,}:", dest)  # scp·rsync의 다른 컴퓨터
-        if not remote and _activity_root(Path(os.path.abspath(_shell_path(dest, cwd)))) is not None:
-            return None
+        target = Path(os.path.abspath(_shell_path(dest, cwd)))
+        inside = not remote and _activity_root(target) is not None
         for word in plain:
             path = _shell_path(word, cwd)
             found = glob.glob(str(path), recursive=True)[:WALK_LIMIT] if re.search(r"[*?\[]", word) else [str(path)]
-            for target in map(Path, found):
-                if _search_dir_reason(target) if target.is_dir() else check_file_read(str(target)):
+            for source in map(Path, found):
+                if inside:  # 활동 폴더 안에서는 이름을 바꿔 보호가 풀릴 때만 막는다
+                    if source.is_file() and check_file_read(str(source)) and not check_file_read(
+                            str(target / source.name if target.is_dir() else target)):
+                        return ("개인정보 보호 차단: 학생 자료를 AI가 열 수 있는 이름으로 복사하거나 바꿀 수 없습니다. "
+                                "공식 로컬 CLI로 가명화하세요.")
+                    continue
+                if _search_dir_reason(source) if source.is_dir() else check_file_read(str(source)):
                     return ("개인정보 보호 차단: 학생 자료를 활동 폴더 밖으로 옮기거나 복사할 수 없습니다. "
                             "필요하면 교사가 직접 옮겨야 합니다.")
     except (OSError, ValueError, RuntimeError):
@@ -787,9 +854,13 @@ def _check_segment(segment: str, piped: bool, cwd: Path, named: bool = False,
             return reason, cwd
 
     has_target = False
-    for word in words[1:]:
-        if len(word) > 400 or "\n" in word:
+    for word in _path_words(segment):
+        if not word or len(word) > 400 or "\n" in word:
             continue
+        if ("$" in word and re.search(r"[*?\[]", word) and command not in HARMLESS_COMMANDS | NON_READING_COMMANDS
+                and re.search(r"[/\\]", word) and (named or _in_seteuk_folder(cwd))):
+            return ("개인정보 보호 차단: 변수와 *를 함께 쓴 경로는 어떤 파일인지 확인할 수 없습니다. "
+                    "읽을 파일을 직접 적으세요."), cwd
         try:
             # curl -F file=@답안.xlsx 처럼 파일을 올리는 표기도 경로로 본다.
             path = _shell_path(word.rsplit("@", 1)[-1] if command in {"curl", "wget"} else word.lstrip("<>"), cwd)

@@ -376,3 +376,21 @@ def test_similar_drafts_are_flagged_without_counting_the_shared_opening():
     flagged = [any(r["code"] == "SIMILAR" for r in s["우선검수사유"]) for s in students]
     assert flagged == [True, True, False, False]
     assert any("1편" in r for r in students[0]["우선검토"])
+
+
+def test_bundle_shows_scores_and_flags_students_without_evaluation():
+    text = "작품을 읽고 배경을 정리함."
+    pair = [{"id": "P1", "출처": "답안", "세특": text.rstrip("."), "원문": "배경을 정리했다"}]
+    drafts = {"classes": [{"name": "1반", "students": [
+        {"학번": sid, "이름": name, "세특": text, "짝": pair, "예외": False} for sid, name in zip(IDS[:3], NAMES)]}]}
+    bundle = P.build_review_bundle(
+        drafts, {"map": {"10101": "S-A111", "10102": "S-B222", "10103": "S-C333"}},
+        sources={"S-A111": "배경을 정리했다", "S-B222": "배경을 정리했다", "S-C333": "배경을 정리했다"},
+        profile={"목표바이트": 20, "상한바이트": 760, "평가구조": {"총점구간": {"상": 8, "중": 4, "하": 0}}},
+        rules={"금지어휘": [], "금지문자패턴": "$^"}, memos={"S-B222": "질문에 답함"},
+        scores={"S-A111": {"점수": 9, "요소점수": {"자료 해석": 5, "표현": "A"}}})
+    first, second, third = bundle["students"]
+    assert first["채점"] == ["총점 9점 · 상", "자료 해석 5점", "표현 A"]
+    codes = lambda s: [r["code"] for r in s["우선검수사유"]]
+    assert "NO_EVALUATION" not in codes(first) + codes(second)
+    assert "채점" not in third and "NO_EVALUATION" in codes(third)

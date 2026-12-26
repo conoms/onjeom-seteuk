@@ -173,6 +173,10 @@ main{grid-area:work;min-height:0;min-width:0;padding:0 16px 0 4px}
 .src-empty{padding:18px 26px;color:var(--soft)}
 .src-part{margin:14px 26px 0;font-size:inherit;font-weight:600;color:var(--soft)}
 .src-part + .prose{padding-top:2px}
+.src-score{list-style:none;margin:0;padding:12px 26px 26px;display:grid;gap:12px;line-height:1.7}
+.src-score mark.ev{cursor:pointer}
+.src-score .tag{position:relative;left:0;top:0}
+.src-score mark.ev>mark.ev:not(.lit){background:none}
 .edit-wrap{position:relative;padding:10px 26px 6px}
 #ghost,#editor{font-family:var(--sans);letter-spacing:normal;white-space:pre-wrap;word-break:keep-all;overflow-wrap:break-word;border:0;margin:0;padding:0;background:transparent}
 #editor{position:relative;z-index:1;display:block;width:100%;min-height:7em;resize:none;overflow:hidden;outline:0;caret-color:var(--ink)}
@@ -285,6 +289,7 @@ span.orphan.lit{background:var(--mark-on)}
   .cap,.under{padding-left:18px;padding-right:18px}
   .prose,.edit-wrap,.scan-scroll,.src-empty{padding-left:18px;padding-right:18px}
   .src-part{margin-left:18px;margin-right:18px}
+  .src-score{padding-left:18px;padding-right:18px}
   #ghost{inset:10px 18px 6px}
   .scrolls{overflow:visible}
   #roster .scrolls{overflow-y:auto}
@@ -456,6 +461,7 @@ const CODE_LABELS = {
   LOW_CONFIDENCE: "옮긴 글 확인",
   SPEAKER_UNCLEAR: "화자 확인",
   EXEMPT: "예외 답안 확인",
+  NO_EVALUATION: "평가 자료 없음",
   LEAP: "서술 비약 검토",
   BORROWED: "원문 표현 차용",
   SIMILAR: "비슷한 글 확인",
@@ -581,7 +587,20 @@ function numLabel(n) {
   return labels[Number(n)] || String(n || "");
 }
 
-/** 짝의 출처가 가리키는 자료. 채점표 근거는 화면에 원문이 없으므로 위치를 찾지 않는다. */
+/** 채점표 짝이 가리키는 줄. 구절이 그대로 없으면 항목 이름이 든 줄, 그것도 없으면 첫 줄(총점)이다. */
+function scoreLineFor(lines, quote) {
+  const flat = x => String(x || "").replace(/\s+|점/g, "");
+  const q = flat(quote);
+  const at = (lines || []).findIndex(line => q && (flat(line).includes(q) || q.includes(flat(line))));
+  if (at >= 0) return at;
+  const named = (lines || []).findIndex(line => {
+    const name = flat(line.replace(/[\d.]+점?.*$/, ""));
+    return name && name !== "총" && q.includes(name);
+  });
+  return named >= 0 ? named : 0;
+}
+
+/** 짝의 출처가 가리키는 자료. 채점표 근거는 문장이 아니라 채점 결과의 줄에 잇는다. */
 function pairSource(p) {
   const from = (p && p.출처) || "";
   if (/관찰|메모|비고/.test(from)) return "메모";
@@ -1231,10 +1250,19 @@ const REVIEW = (() => {
           + mk.html.replace(/\[(?:\?|판독\s*불가)\]/g, '<span class="unread">$&</span>') + "</div>";
       };
       const fromMemo = p => !!memo && pairSource(p) === "메모";
-      if (s.원문 || memo) {
+      const lines = Array.isArray(s.채점) ? s.채점 : [];
+      const scored = s.짝.filter(p => pairSource(p) === "채점표");
+      if (s.원문 || memo || lines.length) {
         srcBox.innerHTML = readingNotes(s)
-          + (s.원문 ? part(s.원문, s.짝.filter(p => pairSource(p) !== "채점표" && !fromMemo(p)), "src-prose", memo ? "답안" : "") : "")
-          + (memo ? part(memo, s.짝.filter(fromMemo), "src-memo", "관찰 메모") : "");
+          + (s.원문 ? part(s.원문, s.짝.filter(p => pairSource(p) !== "채점표" && !fromMemo(p)), "src-prose", memo || lines.length ? "답안" : "") : "")
+          + (memo ? part(memo, s.짝.filter(fromMemo), "src-memo", "관찰 메모") : "")
+          + (lines.length ? '<h3 class="src-part">채점 결과</h3><ul class="src-score">' + lines.map((line, i) => {
+              const tags = scored.filter(p => scoreLineFor(lines, p.원문) === i);
+              return "<li>" + tags.reduce((inner, p) => {
+                const n = esc(String(p.n));
+                return '<mark class="ev" data-n="' + n + '">' + inner + '<span class="tag" data-n="' + n + '" title="근거 ' + n + ' · 연결된 위치로 이동">' + n + "</span></mark>";
+              }, esc(line)) + "</li>";
+            }).join("") + "</ul>" : "");
         qsa("#src-scroll mark.ev").forEach(el => {
           el.tabIndex = 0;
           el.setAttribute("role", "button");
@@ -1619,7 +1647,7 @@ const REVIEW = (() => {
     /* 좁은 화면에서는 원본이 옮긴 글을 덮으므로 원본을 닫고 근거를 보여 준다. */
     if (prefs.scan && sc && !sc.offsetParent) showScan(false);
     if (sc && sc.scrollTo) {
-      const top = src.offsetTop, inView = top > sc.scrollTop + 20 && top < sc.scrollTop + sc.clientHeight - 60;
+      const top = src.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop, inView = top > sc.scrollTop + 20 && top < sc.scrollTop + sc.clientHeight - 60;
       if (!inView) sc.scrollTo({ top: top - sc.clientHeight / 3, behavior: reduced ? "auto" : "smooth" });
     }
     return true;
@@ -1983,7 +2011,7 @@ const REVIEW = (() => {
 })();
 
 window.TOOLS = { REVIEW, U8, esc, codeLabel, normalizeStudent, planMarks, markupText,
-  numLabel, planPairMarks, renderMarked, nextUndoneIndex };
+  numLabel, planPairMarks, renderMarked, nextUndoneIndex, scoreLineFor };
 </script>
 </body>
 </html>

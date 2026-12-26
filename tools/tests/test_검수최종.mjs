@@ -413,6 +413,23 @@ ok(T.REVIEW.isDirty() === false, "로드 직후에는 미저장 수정이 없다
   ok(T.els.get("markfail").textContent === "", "메모와 채점표 근거를 연결 실패로 세지 않는다", T.els.get("markfail").textContent);
 }
 
+// ── 채점 결과 — 근거 자료에 함께 보이고 채점표 근거가 해당 줄에 이어진다 ──
+{
+  const lines = ["총점 18점 · 중", "자료 해석 8점", "표현 A"];
+  ok(T.scoreLineFor(lines, "총점 18") === 0 && T.scoreLineFor(lines, "자료 해석: 8") === 1
+     && T.scoreLineFor(lines, "표현 A") === 2 && T.scoreLineFor(lines, "교사 판단") === 0, "채점표 구절을 줄에 잇는다");
+  const b = BUNDLE();
+  b.students[0].채점 = lines;
+  b.students[0].짝 = [
+    { id: "P1", 출처: "채점표", 세특: "성실히 참여함", 원문: "자료 해석 8" },
+    { id: "P2", 출처: "채점표", 세특: "가상 활동에서", 원문: "자료 해석 8점" }];
+  T.REVIEW.load(b);
+  const box = T.els.get("src-scroll").innerHTML;
+  ok(box.includes("채점 결과") && box.includes("<li>총점 18점 · 중</li>"), "채점 결과를 보여 준다", box);
+  ok((box.split("src-score")[1].match(/<mark/g) || []).length === 2, "한 줄에 이은 근거를 모두 표시한다", box);
+  ok(T.els.get("markfail").textContent === "", "채점 결과 근거를 연결 실패로 세지 않는다");
+}
+
 // ── 화면 문구는 이름표처럼 짧게 — 긴 설명은 교사가 읽지 않는다 ──────
 {
   const html = readFileSync(new URL("../검수템플릿.html", import.meta.url), "utf-8");

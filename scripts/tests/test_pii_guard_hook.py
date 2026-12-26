@@ -480,3 +480,37 @@ def test_ordinary_commands_are_not_blocked(tmp_path):
 def test_wiki_token_is_found_before_a_korean_particle():
     assert pii_guard_hook.WIKI_TOKEN_RE.search("S-0A1B의 글")
     assert not pii_guard_hook.WIKI_TOKEN_RE.search("CSS-0A1B")
+
+
+def test_quoted_folders_wildcards_and_tests_cannot_open_student_files(tmp_path):
+    act = tmp_path / "활동"
+    work = act / "세특 결과" / "작업파일"
+    work.mkdir(parents=True)
+    for name in ("명렬.json", "매핑.json", "토큰본.json"):
+        (work / name).write_text("{}", encoding="utf-8")
+    for name in ("안내답안.txt", "개인답안.md", "평가 안내.txt", "참고문헌.txt"):
+        (act / name).write_text("글", encoding="utf-8")
+    (act / ".세특활동진행중.json").write_text("{}", encoding="utf-8")
+
+    def sh(cmd):
+        return _denied({"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(act)})
+
+    for cmd in ('cat "세특 결과/작업파일"/*.json', "cat '세특 결과/작업파일/'*.json", "cat 세특\\ 결과/작업파일/*.json",
+                'W="세특 결과/작업파일"; cat "$W"/*.json', 'for f in "세특 결과/작업파일"/*.json; do cat "$f"; done',
+                'py -m pytest "세특 결과/작업파일/명렬.json"', 'a="명"; b="렬.json"; cat "세특 결과/작업파일/$a$b"',
+                'cp 안내답안.txt "평가 안내 2.txt"'):
+        assert sh(cmd), cmd
+    for cmd in ('cat "세특 결과/작업파일/토큰본.json"', 'cat "평가 안내.txt"', "py -m pytest -q", "echo 끝"):
+        assert not sh(cmd), cmd
+
+    def read(name):
+        return _denied({"tool_name": "Read", "tool_input": {"file_path": str(act / name)}})
+
+    assert read("안내답안.txt") and read("개인답안.md")
+    assert not read("평가 안내.txt") and not read("참고문헌.txt")
+
+
+def test_wiki_amounts_are_not_student_ids():
+    pattern = pii_guard_hook.WIKI_STUDENT_ID_RE
+    assert pattern.search("10125번 학생") and pattern.search("10125의 글")
+    assert not pattern.search("모금액 10125원을 견줌")

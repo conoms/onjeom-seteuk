@@ -190,3 +190,72 @@ def test_html_keeps_text_outside_tables(tmp_path):
     path = tmp_path / "a.html"
     path.write_text("<style>.a{b:c}</style><p>감상 본문</p><table><tr><td>표</td></tr></table>", encoding="utf-8")
     assert extract_sources.extract(path)[1] == "감상 본문\n표"
+
+
+@pytest.mark.parametrize("written", ["010-1234-5678", "010 1234 5678", "01012345678", "+82 10-1234-5678", "02-123-4567"])
+def test_phone_numbers_are_masked(written):
+    out = mask(f"문의는 {written}로 받았다.")
+    assert "[전화번호]" in out and "5678" not in out and "4567" not in out
+    assert any(code == "PHONE_LEAK" for _, code, _ in ps.scan_leak(written, ROSTER, "본문"))
+
+
+@pytest.mark.parametrize("text", ["2026-10-12에 1,012명을 조사했다.", "값은 0.1234 5678이다.", "3-1234-5678번 책", "101-1234 문제"])
+def test_ordinary_numbers_are_not_phone_numbers(text):
+    assert "[전화번호]" not in mask(text)
+
+
+@pytest.mark.parametrize("written", ["이.허.구", "이·허·구"])
+def test_names_split_by_dots_are_masked(written):
+    assert "허" not in mask(f"{written}의 의견을 들었다.")
+
+
+def whole_grade(classes=2, size=6, grade=True):
+    """한 시트에 여러 반이 이어진 명단. 반 칸은 병합되어 첫 줄에만 값이 있다."""
+    rows = [["학년", "반", "학번", "이름"] if grade else ["반", "학번", "이름"]]
+    for c in range(1, classes + 1):
+        for n in range(1, size + 1):
+            head = [2 if n == 1 else None, c if n == 1 else None] if grade else [f"{c}반" if n == 1 else None]
+            rows.append([*head, f"2{c:02d}{n:02d}", "강나도라마바"[n - 1] + "가나다라마"[c] + "상허견본"[n % 4]])
+    return rows
+
+
+@pytest.mark.parametrize("grade", [True, False])
+def test_one_sheet_roster_keeps_its_classes(tmp_path, grade):
+    result = ps.detect_roster(book(tmp_path / "명단.xlsx", {"전체": whole_grade(grade=grade)}))
+    assert [s["반"] for s in result["students"]] == ["2-1"] * 6 + ["2-2"] * 6
+
+
+def test_elective_roster_is_not_split_by_home_class(tmp_path):
+    result = ps.detect_roster(book(tmp_path / "명단.xlsx", {"물리A": whole_grade(classes=4, size=2)}))
+    assert len(result["students"]) == 8 and not any(s.get("반") for s in result["students"])
+
+
+def prepared_with(root, rows, class_label):
+    book(root / "명단.xlsx", {"Sheet1": rows})
+    source = prep.scan_activity(root)["sources"][0]
+    prep.finalize_preparation(root, {
+        "activity_name": "가상 활동", "opening_phrase": "가상 활동에서", "target_bytes": 300, "max_bytes": 760,
+        "evaluation_complete": True,
+        "assignments": [{"source_id": source["source_id"], "class_label": class_label,
+                         "roles": ["population", "evaluation"]}]})
+    prep.sync_roster_from_manifest(root)
+    data = json.loads((root / "세특 결과" / "작업파일" / "명렬.json").read_text(encoding="utf-8"))
+    return [s["반"] for s in data["students"]]
+
+
+def test_blank_class_on_the_page_uses_the_roster_classes(tmp_path):
+    assert prepared_with(tmp_path, whole_grade(), "전체") == ["2-1"] * 6 + ["2-2"] * 6
+
+
+def test_class_typed_by_the_teacher_wins(tmp_path):
+    assert set(prepared_with(tmp_path, whole_grade(), "2-3")) == {"2-3"}
+
+
+def test_long_names_stay_and_unread_names_are_reported(tmp_path):
+    long_name = "Alexandria Catherine Gasang-Heogu"
+    book(tmp_path / "명단.xlsx", {"1반": [
+        ["학번", "이름", "점수"], ["10101", long_name, 10], ["10102", "이허구", 9],
+        ["10103", None, 8], ["10104", None, None]]})
+    assert long_name in [s["이름"] for s in ps.detect_roster(tmp_path / "명단.xlsx")["students"]]
+    warnings = prep.scan_activity(tmp_path)["sources"][0]["warnings"]
+    assert any("이름을 읽지 못한 학생 1명" in w for w in warnings), warnings
