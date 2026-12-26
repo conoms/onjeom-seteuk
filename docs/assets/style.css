@@ -149,6 +149,20 @@ legend { margin-bottom: 12px; font-weight: 600; }
 .word { display: inline-block; animation: word .4s var(--ease) backwards; }
 @keyframes word { from { opacity: 0; transform: translateY(.5em); } }
 
+/* 비용 */
+.cost .row { grid-template-columns: repeat(3, auto); }
+.cost .row label span { padding-inline: 6px; white-space: nowrap; }
+.cost dl > div { display: flex; justify-content: space-between; gap: 16px; padding-block: 14px; border-top: 1px solid var(--line); }
+.cost dt { color: var(--soft); }
+.cost dd { font-weight: 600; white-space: nowrap; }
+.cost .total { padding-bottom: 0; border-color: var(--ink); font-size: 1.375rem; }
+.cost .total dt { color: var(--ink); font-weight: 600; }
+.cost .total mark { padding-inline: .2em; }
+.cost [data-app] { display: none; }
+.cost:has([value="claude"]:checked) [data-app="claude"],
+.cost:has([value="chatgpt"]:checked) [data-app="chatgpt"],
+.cost:has([value="antigravity"]:checked) [data-app="antigravity"] { display: inline; }
+
 /* 채점표 넣기 */
 .grading { user-select: none; }
 .slots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
