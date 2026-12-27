@@ -48,6 +48,19 @@ def test_writing_quality_contract_stays_single_activity_and_cross_subject():
     assert "작성 선택 규칙 후보" in learning
 
 
+def test_closing_decisions_require_interactive_choice_tool():
+    skill = _read_contract("SKILL.md")
+    learning = _read_contract("references/review-and-learning-contract.md")
+    recipes = _read_contract("references/cli-recipes.md")
+
+    for doc in (skill, learning, recipes):
+        assert "AskUserQuestion" in doc
+        assert "ask_question" in doc
+    assert "회고(규칙 후보 승인), 확정본 발행" in skill
+    assert "민감 산출물 파기" in skill
+    assert "단계마다 차례대로 묻는다" in learning
+
+
 def _profile(activity, element):
     return {
         "활동명": activity,
