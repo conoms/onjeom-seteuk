@@ -104,6 +104,7 @@ WHITELISTED_SCRIPTS = (
     "serve_review.py",
     "mask_images.py",
     "pii_guard_hook.py",
+    "setup_guard.py",
 )
 
 INLINE_READER_RE = re.compile(

@@ -1,0 +1,6 @@
+# ChatGPT(Codex)는 $seteuk-harness로 불렀을 때만 이 스킬을 실행한다.
+interface:
+  display_name: "온점"
+  short_description: "수행평가 답안으로 세특 초안 쓰기"
+policy:
+  allow_implicit_invocation: false

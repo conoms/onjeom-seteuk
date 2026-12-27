@@ -4,7 +4,7 @@
 
   check                 가짜 명단 파일을 만들고 경로와 훅 등록 상태를 출력한다. 에이전트가
                         이 파일을 열어 보아 막히면 훅이 켜진 것이다. 학생 자료는 쓰지 않는다.
-  register --host 이름  해당 도구의 설정 파일에 훅을 더한다. 기존 설정은 그대로 두고
+  register --host 이름  플러그인 없이 git으로 받아 쓸 때 해당 도구의 설정 파일에 훅을 더한다. 기존 설정은 그대로 두고
                         바꾸기 전 사본을 남긴다. 이미 등록돼 있으면 아무것도 바꾸지 않는다.
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 
 HOOK_NAME = "pii_guard_hook.py"
 HOOK_PATH = Path(os.path.abspath(__file__)).with_name(HOOK_NAME)
+IN_PLUGIN = (HOOK_PATH.parents[3] / ".codex-plugin").is_dir()  # 플러그인에는 훅이 함께 들어 있다
 OPEN_NOTICE = "이 문장이 보이면 개인정보 훅이 꺼져 있습니다. 학생 자료를 다루지 말고 멈추세요."
 
 MATCHERS = {
@@ -32,8 +33,8 @@ MATCHERS = {
 NEXT_STEP = {
     "claude": "Claude Code를 다시 시작한 뒤 점검하세요.",
     "codex": "Codex는 사용자가 승인한 훅만 실행합니다. 앱에서는 '설정 > Hooks'나 입력창 위의 'Review hooks', "
-             "터미널에서는 /hooks 에서 pii_guard_hook.py 항목을 승인하고, 새 대화에서 다시 점검하세요.",
-    "antigravity": "Antigravity에서 새 대화를 연 뒤 점검하세요.",
+             "터미널에서는 /hooks 에서 온점의 훅(명령에 pii_guard가 있는 항목)을 승인하고, 새 대화에서 다시 점검하세요.",
+    "antigravity": "Antigravity에서 온점 플러그인이 켜져 있는지 확인하고, 새 대화를 연 뒤 점검하세요.",
 }
 
 
@@ -47,7 +48,7 @@ def config_path(host: str) -> Path:
 
 
 def python_path() -> str:
-    """훅과 명령에 쓸 파이썬. 설치 프로그램이 받아 둔 것이 있으면 그것을 쓴다.
+    """훅과 명령에 쓸 파이썬. 준비 명령이 받아 둔 것이 있으면 그것을 쓴다.
 
     따옴표로 시작하는 명령은 cmd와 PowerShell이 다르게 읽으므로 되도록 띄어쓰기 없는 경로로 적는다.
     """
@@ -185,7 +186,7 @@ def check() -> int:
     print("'개인정보 보호 차단'으로 막히면 훅이 켜진 것이고, 내용이 보이면 꺼진 것입니다.")
     print("내용이 보일 때의 다음 할 일")
     for host in ("codex", "antigravity"):
-        todo = NEXT_STEP[host] if registered(host) else f"훅이 등록되어 있지 않습니다. 사용자에게 승인받아 register --host {host}를 실행하세요."
+        todo = NEXT_STEP[host] if IN_PLUGIN or registered(host) else f"훅이 등록되어 있지 않습니다. 사용자에게 승인받아 register --host {host}를 실행하세요."
         print(f"- {host}: {todo}")
     return 0
 

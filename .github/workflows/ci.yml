@@ -48,8 +48,8 @@ jobs:
           done
           exit "$fail"
 
-  install:
-    # 사용자가 받는 설치 파일을 그대로 실행해 설치, 재설치, 삭제를 확인한다.
+  plugin:
+    # 사용자가 받는 플러그인을 그대로 만들어, 전용 파이썬을 받는 준비 명령과 훅을 세 운영체제에서 실행한다.
     strategy:
       fail-fast: false
       matrix:
@@ -61,23 +61,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install, update and remove
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the plugin and prepare twice
         run: |
-          mkdir -p ~/.claude ~/.codex ~/.gemini
-          zip="$RUNNER_TEMP/skill.zip"
-          run="sh docs/install.sh"
+          python scripts/build_plugin.py plugin-out
+          scripts=plugin-out/skills/seteuk-harness/scripts
+          run="sh $scripts/setup.sh"
           python="$HOME/.seteuk-harness/python/bin/python3"
           if [ "$RUNNER_OS" = Windows ]; then
-            zip="$(cygpath -m "$RUNNER_TEMP")/skill.zip"
-            run="docs/install.cmd"
+            run="$scripts/setup.cmd"
             python="$HOME/.seteuk-harness/python/python.exe"
           fi
-          git archive --format=zip --prefix=seteuk-harness/ -o "$zip" HEAD
-          export SETEUK_SOURCE="file:///${zip#/}"
           $run
-          $run
-          test -f ~/.claude/skills/seteuk-harness/SKILL.md
-          test -f ~/.agents/skills/seteuk-harness/SKILL.md
-          "$python" -I ~/.agents/skills/seteuk-harness/scripts/install.py remove
-          test ! -e ~/.claude/skills/seteuk-harness
           test -d ~/.seteuk-harness/wiki
+          echo keep > ~/.seteuk-harness/wiki/성장/기록.md
+          $run
+          grep keep ~/.seteuk-harness/wiki/성장/기록.md
+          "$python" -I -c "import openpyxl, PIL, pymupdf"
+
+      - name: Test setup and hooks
+        run: |
+          python -m pip install pytest -r requirements.txt
+          python -m pytest scripts/tests/test_setup.py scripts/tests/test_setup_guard.py -q
+
+  publish:
+    # 시험을 모두 통과하고 pyproject.toml의 버전이 바뀌었을 때만 사용자가 받는 plugin 가지에 올린다.
+    needs: [test, plugin]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: publish
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Publish a new version
+        run: |
+          python3 scripts/build_plugin.py "$RUNNER_TEMP/out"
+          file=skills/seteuk-harness/pyproject.toml
+          new=$(grep '^version' "$RUNNER_TEMP/out/$file")
+          parent=
+          if git fetch -q --depth 1 origin plugin; then
+            parent=$(git rev-parse FETCH_HEAD)
+            if [ "$(git show "$parent:$file" | grep '^version')" = "$new" ]; then
+              echo "이미 배포한 버전입니다: $new"
+              exit 0
+            fi
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          export GIT_INDEX_FILE="$RUNNER_TEMP/index"
+          git --work-tree="$RUNNER_TEMP/out" add -A
+          commit=$(git commit-tree "$(git write-tree)" ${parent:+-p "$parent"} -m "온점 $new")
+          git push origin "$commit:refs/heads/plugin"

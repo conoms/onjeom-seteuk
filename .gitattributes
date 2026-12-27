@@ -1,6 +1,7 @@
 # sh와 cmd가 함께 읽는 실행 파일. CRLF로 바뀌면 macOS·Linux에서 실행되지 않는다.
 scripts/pii_guard.cmd text eol=lf
-docs/install.sh text eol=lf
+scripts/setup_call.txt text eol=lf
+scripts/setup.sh text eol=lf
 # 윈도우 cmd는 CRLF가 아니면 goto를 놓칠 수 있어 저장된 그대로 내보낸다.
-docs/install.cmd -text
+scripts/setup.cmd -text
 *.woff2 binary

@@ -65,6 +65,36 @@ def test_launcher_blocks_canary_and_fails_closed(shell, tmp_path, monkeypatch, c
     assert denied["permissionDecision"] == "deny" and "파이썬" in denied["permissionDecisionReason"]
 
 
+def _raw(payload, env, *args):
+    run = ["cmd.exe", "/c", str(LAUNCHER), *args] if os.name == "nt" else ["sh", str(LAUNCHER), *args]
+    return subprocess.run(run, env=env, capture_output=True, timeout=60,
+                          input=json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).stdout
+
+
+def test_only_setup_may_run_before_python_is_there(tmp_path, monkeypatch):
+    """처음 설치한 컴퓨터. 전용 파이썬을 받는 준비 명령까지 막히면 시작할 수 없다."""
+    if os.name == "nt":
+        path = os.path.join(os.environ["SystemRoot"], "System32")
+    else:
+        for name in ("dirname", "cat", "grep"):
+            (tmp_path / name).symlink_to(shutil.which(name))
+        path = str(tmp_path)
+    env = {**os.environ, "PATH": path, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+
+    def shell(command):
+        return {"session_id": "x", "tool_name": "Bash", "tool_input": {"command": command, "description": "준비"}, "cwd": str(tmp_path)}
+
+    folder = r"C:\Users\홍 길동\.claude\plugins\cache\onjeom\seteuk-harness\0.5.0\skills\seteuk-harness\scripts"
+    for ok in (f'& "{folder}\\setup.cmd"', f'"{folder.replace(chr(92), "/")}/setup.cmd"', 'sh "/Users/a b/seteuk-harness/scripts/setup.sh"'):
+        assert b"deny" not in _raw(shell(ok), env), ok
+    for bad in ("cat 채점표.csv", f'cat 채점표.csv; "{folder}\\setup.cmd"', f'& "{folder}\\setup.cmd"; dir', f'& "{folder}\\setup.cmd" && dir',
+                "cat 채점표.csv # scripts/setup.cmd | x"):
+        assert b"deny" in _raw(shell(bad), env), bad
+    assert b"deny" in _raw({"tool_name": "Read", "tool_input": {"file_path": f"{folder}\\setup.cmd"}}, env)
+    # 모든 대화에서 도는 앱에서는 온점과 상관없는 작업을 막지 않는다
+    assert _raw(shell("dir"), env, "always").strip() == b""
+
+
 def test_launcher_is_lf_and_matches_skill_frontmatter():
     assert b"\r" not in LAUNCHER.read_bytes()
     front = (SCRIPTS.parent / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
