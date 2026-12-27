@@ -21,7 +21,7 @@
 `claude` 명령이 없으면 환경 변수 `CLAUDE_CODE_EXECPATH`에 적힌 실행 파일을 대신 쓴다.
 
 ```sh
-claude plugin install onjeom --marketplace https://raw.githubusercontent.com/ghga20-ui/seteuk-harness/master/.claude-plugin/marketplace.json
+claude plugin install onjeom --marketplace https://raw.githubusercontent.com/ghga20-ui/onjeom-seteuk/master/.claude-plugin/marketplace.json
 ```
 
 설치된 자리는 `~/.claude/plugins/cache/onjeom/onjeom/<버전>`이다.
@@ -53,11 +53,11 @@ $to = "<자리>"
 $tmp = Join-Path $env:TEMP "onjeom-plugin"
 if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
 New-Item -ItemType Directory -Force $tmp, (Split-Path $to) | Out-Null
-curl.exe -fsSL https://codeload.github.com/ghga20-ui/seteuk-harness/zip/refs/heads/plugin -o "$tmp\plugin.zip"
+curl.exe -fsSL https://codeload.github.com/ghga20-ui/onjeom-seteuk/zip/refs/heads/plugin -o "$tmp\plugin.zip"
 Expand-Archive -LiteralPath "$tmp\plugin.zip" -DestinationPath $tmp -ErrorAction Stop
-if (Test-Path "$tmp\seteuk-harness-plugin\skills") {
+if (Test-Path "$tmp\onjeom-seteuk-plugin\skills") {
   if (Test-Path $to) { Remove-Item $to -Recurse -Force }
-  Move-Item "$tmp\seteuk-harness-plugin" $to
+  Move-Item "$tmp\onjeom-seteuk-plugin" $to
 }
 ```
 
@@ -66,7 +66,7 @@ macOS, Linux
 ```sh
 to="<자리>"
 tmp=$(mktemp -d)
-curl -fsSL https://codeload.github.com/ghga20-ui/seteuk-harness/tar.gz/refs/heads/plugin | tar -xz --strip-components 1 -C "$tmp"
+curl -fsSL https://codeload.github.com/ghga20-ui/onjeom-seteuk/tar.gz/refs/heads/plugin | tar -xz --strip-components 1 -C "$tmp"
 [ -d "$tmp/skills" ] && mkdir -p "$(dirname "$to")" && rm -rf "$to" && mv "$tmp" "$to"
 ```
 

@@ -4,7 +4,7 @@
 
 > 생성 결과는 초안입니다. 교사가 검수하기 전에는 NEIS에 입력하지 마세요. 최신 학교생활기록부 기재요령과 학교 기준에 맞는지는 교사가 최종 확인해야 합니다.
 
-[소개 페이지](https://ghga20-ui.github.io/seteuk-harness/)에서 작업 순서와 화면을 먼저 볼 수 있습니다. 저장소 이름은 `seteuk-harness`, 플러그인과 명령어 이름은 `onjeom`입니다.
+[소개 페이지](https://ghga20-ui.github.io/onjeom-seteuk/)에서 작업 순서와 화면을 먼저 볼 수 있습니다. 플러그인과 명령어 이름은 `onjeom`입니다.
 
 ![왼쪽에 학생 답안, 오른쪽에 세특 초안을 두고 같은 번호의 형광펜으로 근거를 연결한 검수 화면](docs/assets/screen-review.png)
 
@@ -44,14 +44,14 @@ API 키를 발급받거나 사용료를 따로 결제하지 않습니다. 이미
 
 | 앱 | 설치 명령 | 설치한 뒤 할 일 |
 |---|---|---|
-| Claude | `claude plugin install onjeom --marketplace ghga20-ui/seteuk-harness` | 새 대화 시작 |
-| ChatGPT(Codex) | `codex plugin marketplace add ghga20-ui/seteuk-harness`<br>`codex plugin add onjeom@onjeom` | 앱을 다시 시작한 뒤 `설정 > Hooks`에서 온점의 훅 승인 |
-| Antigravity | `agy plugin install https://github.com/ghga20-ui/seteuk-harness/tree/plugin` | 새 대화 시작 |
+| Claude | `claude plugin install onjeom --marketplace ghga20-ui/onjeom-seteuk` | 새 대화 시작 |
+| ChatGPT(Codex) | `codex plugin marketplace add ghga20-ui/onjeom-seteuk`<br>`codex plugin add onjeom@onjeom` | 앱을 다시 시작한 뒤 `설정 > Hooks`에서 온점의 훅 승인 |
+| Antigravity | `agy plugin install https://github.com/ghga20-ui/onjeom-seteuk/tree/plugin` | 새 대화 시작 |
 
 명령을 입력하기 어렵거나 컴퓨터에 `git`이 없으면 앱의 대화창에 다음 문장을 붙여 넣습니다. AI가 해당 앱에 플러그인을 설치합니다.
 
 ~~~text
-https://ghga20-ui.github.io/seteuk-harness/install.md 를 읽고 온점을 설치해 줘.
+https://ghga20-ui.github.io/onjeom-seteuk/install.md 를 읽고 온점을 설치해 줘.
 ~~~
 
 - Claude 앱은 `Code` 탭(유료 요금제), ChatGPT 앱은 왼쪽 메뉴의 `Codex`에서 사용합니다. 웹사이트와 휴대전화 대화창에서는 사용할 수 없습니다.
@@ -209,7 +209,7 @@ ChatGPT(Codex)는 사용자가 직접 승인한 훅만 실행합니다. 승인�
 저장소를 스킬 폴더에 직접 받아 쓸 수도 있습니다. 성장 기록은 이때도 `.seteuk-harness/wiki`에 쌓입니다.
 
 ~~~text
-git clone https://github.com/ghga20-ui/seteuk-harness ~/.claude/skills/seteuk-harness
+git clone https://github.com/ghga20-ui/onjeom-seteuk ~/.claude/skills/seteuk-harness
 python -m pip install -r ~/.claude/skills/seteuk-harness/requirements.txt
 ~~~
 

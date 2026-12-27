@@ -18,9 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-NAME = "onjeom"  # 플러그인과 명령어 이름. 저장소 이름은 seteuk-harness다
-REPO_URL = "https://github.com/ghga20-ui/seteuk-harness"
-SITE = "https://ghga20-ui.github.io/seteuk-harness/"
+NAME = "onjeom"  # 플러그인과 명령어 이름. 저장소 이름은 onjeom-seteuk이다
+REPO_URL = "https://github.com/ghga20-ui/onjeom-seteuk"
+SITE = "https://ghga20-ui.github.io/onjeom-seteuk/"
 FILES = ("SKILL.md", "AGENTS.md", "LICENSE", "pyproject.toml", "requirements.txt")
 FOLDERS = ("scripts", "tools", "references", "wiki", "examples", "agents")
 RECORDS = ("성장", "활동이력")

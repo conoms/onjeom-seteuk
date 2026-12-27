@@ -128,6 +128,11 @@ def _natural_key(path) -> list:
             for part in re.split(r"(\d+)", str(path).casefold()) if part]
 
 
+def _has_many_ids(stem: str) -> bool:
+    """'10101-10130.pdf'처럼 여러 학생을 묶은 파일인지."""
+    return len(set(re.findall(r"(?<!\d)[1-3]\d{4}(?!\d)", stem))) > 1
+
+
 def parse_filename_identity(filename: str) -> dict:
     """학생별 파일명에서 학번과 이름 후보를 뽑는다.
 
@@ -135,13 +140,15 @@ def parse_filename_identity(filename: str) -> dict:
     출석번호는 파일명 맨 앞에 있을 때만 후보로 둔다. 짧은 번호는 반 정보 없이는
     전역 식별자로 쓰지 않고 준비 화면에서 확인 코드가 붙는다.
     """
-    stem = Path(filename).stem
+    stem = pseudonymize.clean_text(Path(filename).stem)
     # 촬영 날짜·시각(20261102_153000)과 0으로 시작하는 일련번호는 학번이 아니다.
     undated = re.sub(r"(?<!\d)20\d{6}(?:[_\-\s]?\d{6}(?!\d))?", " ", stem)
     candidates = [c for c in re.findall(r"(?<!\d)(\d{4,6})(?!\d)", undated) if not c.startswith("0")]
     if CAMERA_NAME_RE.match(stem):
         candidates = [c for c in candidates if re.fullmatch(r"[1-3]\d{4}", c)]
     student_id = candidates[0] if candidates else None
+    if _has_many_ids(stem):
+        return {"student_id": None, "name": None}
     if student_id and re.fullmatch(r"20\d{2}", student_id) and not re.match(r"20[1-3]\d{2}", student_id):
         student_id = None
     if student_id is None and not re.match(r"^\s*[1-3]\s*[-_]\s*\d{1,2}(?:\D|$)", stem):
@@ -151,17 +158,153 @@ def parse_filename_identity(filename: str) -> dict:
         if student_id and Path(filename).suffix.lower() == ".pdf" and re.search(r"학년.{0,3}\d{1,2}\s*반", stem):
             student_id = None
 
-    name = None
-    without_id = stem
-    if student_id:
-        without_id = re.sub(re.escape(student_id), " ", without_id, count=1)
-    words = re.findall(r"[가-힣]{2,5}", without_id)
-    stop = set(ANSWER_WORDS + REFERENCE_WORDS + OBSERVATION_WORDS + EVALUATION_WORDS)
-    for word in words:
-        if word not in stop and not any(marker in word for marker in ("초안", "수정본", "최종", "성찰")):
-            name = word
-            break
-    return {"student_id": normalize_student_id(student_id), "name": name}
+    words = _name_words(stem.replace(student_id, " ", 1) if student_id else stem)
+    return {"student_id": normalize_student_id(student_id), "name": words[0] if words else None}
+
+
+NOT_NAMES = {*ANSWER_WORDS, *REFERENCE_WORDS, *OBSERVATION_WORDS, *EVALUATION_WORDS}
+SURNAMES = frozenset("김이박최정강조윤장임한오서신권황안송류유전홍고문양손배백허남심노하곽성차주우구민진지엄채원천방공현함변염여추도소석선설마길연위표명")
+
+
+def _name_words(stem: str) -> list[str]:
+    """파일 이름에서 학생 이름일 수 있는 낱말."""
+    return [word for word in re.findall(r"[가-힣]{2,5}", stem) if word not in NOT_NAMES
+            and not any(marker in word for marker in ("초안", "수정본", "최종", "성찰"))]
+
+
+def _looks_like_name(word: str) -> bool:
+    return 2 <= len(word) <= 4 and word[0] in SURNAMES
+
+
+def _drop_shared_words(members: list[tuple[Path, dict]]) -> None:
+    """'10101_독서비평_김가상'의 '독서비평'처럼 여러 학생 파일에 되풀이되는 낱말은 이름으로 보지 않는다."""
+    owners: dict[str, set] = defaultdict(set)
+    words = {}
+    for path, identity in members:
+        if identity["student_id"]:
+            stem = pseudonymize.clean_text(path.stem).replace(identity["student_id"], " ", 1)
+            words[path] = _name_words(stem)
+            for word in words[path]:
+                owners[word].add(identity["student_id"])
+    for path, identity in members:
+        if path in words:
+            identity["name"] = next((w for w in words[path] if len(owners[w]) == 1), None)
+
+
+# 학생 이름이 있어도 답안이 아닌 자료(예: '김가상 관찰.hwpx').
+NOT_ANSWER_WORDS = ("관찰", "채점", "점수", "성적", *POPULATION_WORDS)
+SAME_SHAPE_MIN = 5   # 명단과 맞지 않아도 이름 모양이 같은 파일이 이만큼 있으면 학생별 파일로 본다
+STUDENT_PDF_PAGES = 10  # 이보다 긴 PDF는 여러 학생을 묶은 파일일 수 있어 모양만으로 묶지 않는다
+
+
+def _name_shape(stem: str, name: str | None = None) -> str:
+    """'제안서 쓰기 - 김가상(1)' -> '제안서 쓰기 @ #'. 이름 자리와 번호만 다른 파일을 알아본다."""
+    text = pseudonymize.clean_text(stem)
+    if name:
+        text = text.replace(name, "@")
+    else:
+        for word in _name_words(text):
+            if _looks_like_name(word):
+                text = text.replace(word, "@")
+    return re.sub(r"[\s_\-.()\[\]]+", " ", re.sub(r"\d+", "#", text)).strip()
+
+
+def _students_named(text: str, students: list[dict]) -> list[dict]:
+    """글에 학번이 있는 학생, 없으면 이름이 있는 학생을 모두 돌려준다."""
+    text = pseudonymize.clean_text(text)
+    for key, patterns in (("학번", pseudonymize._id_patterns), ("이름", pseudonymize._full_name_patterns)):
+        found = {normalize_student_id(s.get("학번")): s for s in students
+                 if len(str(s.get(key) or "")) >= 2 and pseudonymize._found(text, patterns(str(s[key])))}
+        if found:
+            return list(found.values())
+    return []
+
+
+def _students_of_file(relative: str, students: list[dict]) -> tuple[list[dict], str]:
+    """파일 이름이나, 거기에 없으면 바로 위 폴더 이름('10101 김가상/사진1.jpg')에 있는 학생. (학생들, 찾은 이름)."""
+    path = Path(relative)
+    for text in (path.stem, path.parent.name):
+        found = _students_named(text, students) if text else []
+        if found:
+            return found, text
+    return [], path.stem
+
+
+def _is_short_pdf(path: Path) -> bool:
+    try:
+        return len(_pdf_page_texts(path)[0]) <= STUDENT_PDF_PAGES
+    except Exception:  # 손상된 PDF는 뒤의 읽기 단계가 알린다
+        return False
+
+
+def _group_student_files(documents: list[Path], groups: dict, known: list[dict], root: Path) -> list[Path]:
+    """학번 없이 이름 등으로 저장한 학생별 파일을 groups에 더하고, 나머지 파일을 돌려준다.
+
+    명단에 있는 학생의 이름이 파일 이름에 있거나, 그런 파일과 이름 모양이 같거나,
+    같은 폴더에 모양이 같은 파일이 여럿이면 학생별 파일이다.
+    """
+    left, unknown = [], []
+    shapes: dict[Path, set[str]] = defaultdict(set)
+    counts: dict[Path, Counter] = defaultdict(Counter)
+
+    def add(path: Path, label: str, folder: Path | None = None) -> None:
+        folder = folder or path.parent
+        groups[(_safe_rel(folder, root), label)].append((path, {"student_id": None, "name": None}))
+        counts[folder][label] += 1
+
+    def folder_label(path: Path, folder: Path | None = None) -> str:
+        """반을 알 수 없는 파일은 그 폴더에서 가장 많은 반에 둔다. 다른 반이면 학생을 정할 때 옮긴다."""
+        label = infer_class_label(_safe_rel(path.parent, root), path.name)
+        counted = counts[folder or path.parent]
+        return label or (counted.most_common(1)[0][0] if counted else "")
+
+    for (_, label), members in groups.items():
+        for path, _identity in members:
+            counts[path.parent][label] += 1
+
+    ambiguous = []
+    for path in documents:
+        name = pseudonymize.clean_text(path.stem).replace(" ", "")
+        if pseudonymize.is_table(path) or any(word in name for word in NOT_ANSWER_WORDS) or _has_many_ids(name):
+            left.append(path)
+            continue
+        found, text = _students_of_file(_safe_rel(path, root), known)
+        by_folder = bool(found) and text != path.stem
+        names = {pseudonymize.base_name(s.get("이름") or "") for s in found}
+        if len(names) != 1:
+            (left if found and not by_folder else unknown).append(path)
+            continue
+        folder = path.parent.parent if by_folder else path.parent
+        if not by_folder:
+            shapes[folder].add(_name_shape(path.stem, names.pop()))
+        if len(found) == 1:
+            add(path, infer_class_label(_safe_rel(path.parent, root), path.name)
+                or class_from_student_id(found[0].get("학번")) or found[0].get("_class") or "", folder)
+        else:
+            ambiguous.append((path, folder))
+    for path, folder in ambiguous:
+        add(path, folder_label(path, folder), folder)
+
+    alike: dict[tuple, list[Path]] = defaultdict(list)
+    for path in unknown:
+        if _document_roles(path) != ["answer"]:
+            left.append(path)
+        elif _name_shape(path.stem) in shapes[path.parent]:
+            add(path, folder_label(path))
+        elif path.suffix.lower() in IMAGE_SUFFIXES:
+            left.append(path)
+        else:
+            label = infer_class_label(_safe_rel(path.parent, root), path.name) or ""
+            alike[(path.parent, label, _name_shape(path.stem))].append(path)
+    for (_, label, shape), paths in alike.items():
+        by_class = "반" in shape and "@" not in shape and "번" not in shape
+        if len(paths) >= SAME_SHAPE_MIN and ("#" in shape or "@" in shape) and not by_class and all(
+                p.suffix.lower() != ".pdf" or _is_short_pdf(p) for p in paths):
+            for path in paths:
+                add(path, label)
+        else:
+            left += paths
+    return sorted(left, key=lambda p: _safe_rel(p, root).casefold())
 
 
 def _is_skipped(path: Path, root: Path) -> bool:
@@ -371,32 +514,38 @@ def scan_activity(activity_dir, include_private: bool = False) -> dict:
             individual_groups[(_safe_rel(path.parent, root), class_label)].append((path, identity))
             continue
         if pseudonymize.is_table(path):
-            found = _table_sources(path, root, include_private)
+            found = _table_sources(path, root, include_private=True)
             if found:
                 table_sources.extend(found)
                 continue
         documents.append(path)
 
+    known = [{**student, "_class": source["class_label"]}
+             for source in table_sources for student in source.get("_students", [])]
+    documents = _group_student_files(documents, individual_groups, known, root)
+
     sources = list(table_sources)
     for (parent, class_label), members in sorted(individual_groups.items()):
+        _drop_shared_words(members)
+        members.sort(key=lambda member: _natural_key(_safe_rel(member[0], root)))
         rels = [_safe_rel(path, root) for path, _ in members]
         students = [{"학번": ident["student_id"], "이름": ident.get("name") or "",
                      "출처": rel} for rel, (_, ident) in zip(rels, members)]
-        unique_student_count = len({student["학번"] for student in students if student["학번"]})
-        short_ids = sum(1 for s in students if len(s["학번"] or "") <= 3)
+        by_name = {normalize_student_id(found[0].get("학번")) for path, ident in members if not ident["student_id"]
+                   for found in [_students_of_file(_safe_rel(path, root), known)[0]] if len(found) == 1}
+        unique_student_count = len({student["학번"] for student in students if student["학번"]} | by_name)
+        short_ids = sum(1 for s in students if s["학번"] and len(s["학번"]) <= 3)
         warnings = []
         if short_ids:
             warnings.append(f"반 정보가 필요한 짧은 번호 파일 {short_ids}개")
         source = {
             "source_id": _source_id("individual-files", rels, class_label=class_label),
             "kind": "individual-files",
-            "display_name": f"{parent or '현재 폴더'} · 학생별 파일 {len(members)}개",
+            "display_name": f"{'현재 폴더' if parent in ('', '.') else parent} · 학생별 파일 {len(members)}개",
             "relative_paths": rels, "class_label": class_label,
             "suggested_roles": ["answer"], "student_count": unique_student_count,
-            "file_count": len(members), "warnings": warnings,
+            "file_count": len(members), "warnings": warnings, "_students": students,
         }
-        if include_private:
-            source["_students"] = students
         sources.append(source)
 
     # 학번 없는 사진이 여러 장이면 폴더별로 한 자료로 묶는다. 학생 연결은 마스킹 확인 화면에서 한다.
@@ -444,7 +593,7 @@ def scan_activity(activity_dir, include_private: bool = False) -> dict:
             "unchanged": previous_manifest.get("입력지문") == fingerprint,
             "assignments": [
                 {"source_id": item.get("source_id"), "roles": item.get("roles", []),
-                 "class_label": item.get("반", "")}
+                 "class_label": item.get("화면반", item.get("반", ""))}
                 for item in previous_manifest.get("자료배정", [])
                 if item.get("source_id") in signatures
             ],
@@ -459,6 +608,9 @@ def scan_activity(activity_dir, include_private: bool = False) -> dict:
                 if saved_signatures.get(source_id) != signature
             ],
         }
+    if not include_private:
+        for source in sources:
+            source.pop("_students", None)
     return {
         "activity_dir": str(root), "file_count": len(files), "source_count": len(sources),
         "sources": sources, "today": date.today().isoformat(), "input_fingerprint": fingerprint,
@@ -496,15 +648,147 @@ def _names_differ(left: str, right: str) -> bool:
     return bool(left and right and pseudonymize.base_name(left) != pseudonymize.base_name(right))
 
 
-def _resolve_class_numbers(sources: list[dict], class_label: str, population: dict) -> None:
-    """'3_이름.hwpx'처럼 출석번호로 저장한 파일을 그 반의 학번(1-2반 3번 → 10203)으로 맞춘다."""
-    found = re.fullmatch(r"([1-3])-(\d{1,2})", class_label)
-    for source in sources if found else []:
-        for student in source.get("_students", []):
-            number = student.get("학번") or ""
-            full = f"{found.group(1)}{int(found.group(2)):02d}{int(number):02d}" if number.isdigit() else ""
-            if len(number) <= 2 and number not in population and full in population:
-                student["학번"] = full
+EXCLUDED = "-"  # 교사가 쓰지 않기로 한 파일
+NOT_FOUND, SAME_NAME, NOT_LISTED, MISMATCH = "일치 학생 없음", "동명이인", "명단에 없는 학번", "번호·이름 불일치"
+
+
+def _find_owner(entry: dict, own: dict[str, dict], everyone: dict[str, dict],
+                sure_class: bool) -> tuple[str | None, str | None]:
+    """파일 이름으로 학생을 정한다. (학번, 정하지 못한 이유). 번호와 이름이 어긋나면 정하지 않는다.
+
+    반을 짐작했을 뿐이면(sure_class가 거짓) 다른 반에 같은 이름이 있는지도 본다.
+    """
+    stem = Path(entry["출처"]).stem
+    number, name = entry.get("학번"), entry.get("이름") or ""
+    if not number:
+        for pool in (own, everyone) if sure_class else (everyone,):
+            found = _students_of_file(entry["출처"], list(pool.values()))[0]
+            if len(found) == 1:
+                return found[0]["학번"], None
+            if found:
+                return None, SAME_NAME
+        return None, NOT_FOUND
+    if number in own or (len(number) > 3 and number in everyone):
+        sid = number
+    elif len(number) > 3:
+        return None, NOT_LISTED
+    else:
+        # '3_이름.hwpx'처럼 출석번호로 저장한 파일은 그 반의 학번(1-2반 3번 → 10203)으로 맞춘다.
+        pool = own or everyone
+        found = [s for s in pool if len(s) > 3 and int(s[-2:]) == int(number)]
+        if len(found) > 1:
+            found = [s for s in found if _students_named(stem, [{"이름": pool[s]["이름"], "학번": s}])]
+        if len(found) != 1:
+            return None, MISMATCH if name else NOT_LISTED
+        sid = found[0]
+    student = (own if sid in own else everyone)[sid]
+    listed = pseudonymize.base_name(student["이름"])
+    if not listed or pseudonymize._found(pseudonymize.clean_text(stem), pseudonymize._full_name_patterns(listed)):
+        return sid, None
+    others = [{"이름": s["이름"]} for s in everyone.values() if s["학번"] != sid]
+    words = _name_words(pseudonymize.clean_text(stem))
+    if _students_named(re.sub(r"\d", " ", stem), others) or (
+            name and len(words) == 1 and _looks_like_name(name) and _names_differ(listed, name)):
+        return sid, MISMATCH
+    return sid, None
+
+
+def _link_answers(class_sources: dict, picks: dict) -> tuple[dict, list[dict], set[str]]:
+    """학생별 답안 파일을 명단의 학생에게 잇는다. (전체 학생, 확인할 파일, 확인코드).
+
+    다른 반 학생의 파일은 그 학생의 반으로 옮기고, 교사가 고른 학생(picks)은 그대로 따른다.
+    """
+    populations = {label: _merge_students(roles.get("population", []))[0] for label, roles in class_sources.items()}
+    everyone = {sid: {**student, "class_label": label}
+                for label, students in populations.items() for sid, student in students.items()}
+    asks: list[dict] = []
+    codes: set[str] = set()
+    if not everyone:
+        return everyone, asks, codes
+    by_file = {label for label, roles in class_sources.items()
+               for s in roles.get("answer", []) if s["kind"] == "individual-files"}
+    moved: dict[str, list[dict]] = defaultdict(list)
+    for label, roles in list(class_sources.items()):
+        own = populations[label]
+        kept = []
+        for source in roles.get("answer", []):
+            path = Path(source["relative_paths"][0])
+            if source["kind"] == "document" and len(source["relative_paths"]) == 1 and by_file and (
+                    label in by_file or not own) and path.suffix.lower() not in {".pdf", *IMAGE_SUFFIXES}:
+                # 학생별 파일 사이에 낀 파일은 이름이 어긋난 학생별 파일이다.
+                source = {**source, "kind": "individual-files",
+                          "_students": [{"학번": None, "이름": "", "출처": source["relative_paths"][0]}]}
+            if source["kind"] != "individual-files":
+                kept.append(source)
+                continue
+            parts: dict[str, list[dict]] = defaultdict(list)
+            for entry in source.get("_students", []):
+                sure_class = label != source["class_label"] or bool(infer_class_label(entry["출처"]))
+                sid, reason = _find_owner(entry, own, everyone, sure_class)
+                pick = str(picks.get(entry["출처"]) or "")
+                pick = pick if pick == EXCLUDED or pick in everyone else ""
+                if reason:
+                    # 스캔과 PDF는 쪽 내용이나 마스킹 화면에서도 학생을 정할 수 있다. 그러려면 반은 알아야 한다.
+                    later = reason in (NOT_FOUND, SAME_NAME) and bool(own or len(populations) == 1) and (
+                        Path(entry["출처"]).suffix.lower() in {".pdf", *IMAGE_SUFFIXES})
+                    asks.append({"source_id": source["source_id"], "path": entry["출처"], "reason": reason,
+                                 "later": later, "pick": pick})
+                    if not pick and not later:
+                        codes.add({MISMATCH: "IDENTITY_CONFLICT", NOT_LISTED: "ROSTER_EXTERNAL_STUDENT"}.get(
+                            reason, "UNMAPPABLE_ANSWER"))
+                if pick == EXCLUDED:
+                    continue
+                sid = pick or (None if reason else sid)
+                if sid:
+                    student = own.get(sid) or everyone[sid]
+                    target = label if sid in own else everyone[sid]["class_label"]
+                    parts[target].append({"학번": sid, "이름": student["이름"], "출처": entry["출처"]})
+                else:
+                    parts[label].append({**entry, "학번": entry.get("학번") if reason == NOT_LISTED else None, "이름": ""})
+            for target, entries in parts.items():
+                part = {**source, "_students": entries, "relative_paths": [e["출처"] for e in entries],
+                        "화면반": label}
+                (kept if target == label else moved[target]).append(part)
+        if "answer" in roles:
+            roles["answer"] = kept
+    for label, sources in moved.items():
+        class_sources[label]["answer"] += sources
+    return everyone, asks, codes
+
+
+def _read_assignments(config: dict, by_id: dict[str, dict]) -> tuple[dict, bool]:
+    """화면에서 고른 역할과 반을 {반: {역할: [자료]}}로 정리한다. 모르는 자료가 있으면 False."""
+    class_sources: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
+    for assignment in config.get("assignments", []):
+        source = by_id.get(str(assignment.get("source_id") or ""))
+        if not source:
+            return class_sources, False
+        class_label = str(assignment.get("class_label") or source.get("class_label") or "반 미지정").strip()
+        for role in assignment.get("roles", []):
+            if role in ROLE_LABELS:
+                class_sources[class_label][role].append(source)
+    return class_sources, True
+
+
+def match_answers(scan: dict, config: dict) -> dict:
+    """준비 화면에 보여 줄 학생별 답안의 연결 상태. 실명과 파일 이름이 있으므로 화면에만 보낸다."""
+    class_sources, known = _read_assignments(config, {s["source_id"]: s for s in scan["sources"]})
+    if not known:
+        return {"ok": False, "message": "자료 목록이 바뀌었습니다. 다시 읽기를 눌러 주세요."}
+    everyone, asks, _codes = _link_answers(class_sources, config.get("file_students") or {})
+    total, linked, unified = 0, 0, False
+    for label, roles in class_sources.items():
+        own = _merge_students(roles.get("population", []))[0]
+        individual = [s for s in roles.get("answer", []) if s["kind"] == "individual-files"]
+        unified = unified or len(individual) < len(roles.get("answer", []))
+        if individual or (own and asks):
+            total += len(own)
+            linked += len(set(_merge_students(individual)[0]) & set(own))
+    return {
+        "ok": True, "population": total, "linked": linked, "unified": unified, "files": asks,
+        "students": [{"sid": sid, "name": s["이름"], "class_label": s["class_label"]}
+                     for sid, s in sorted(everyone.items(), key=lambda item: _natural_key(item[0]))],
+    }
 
 
 def finalize_preparation(activity_dir, config: dict) -> dict:
@@ -525,28 +809,31 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
     if target_bytes <= 0 or max_bytes < target_bytes:
         return {"ok": False, "message": "최대 바이트는 목표 바이트 이상이어야 합니다."}
 
-    class_sources: dict[str, dict[str, list[dict]]] = defaultdict(lambda: defaultdict(list))
-    local_assignments = []
-    unknown_sources = []
-    for assignment in config.get("assignments", []):
-        source = by_id.get(str(assignment.get("source_id") or ""))
-        if not source:
-            unknown_sources.append(str(assignment.get("source_id") or ""))
-            continue
-        class_label = str(assignment.get("class_label") or source.get("class_label") or "반 미지정").strip()
-        roles = [role for role in assignment.get("roles", []) if role in ROLE_LABELS]
-        for role in roles:
-            class_sources[class_label][role].append(source)
-        local_assignments.append({
-            "source_id": source["source_id"], "roles": roles, "반": class_label,
-            "종류": source["kind"], "경로": source["relative_paths"],
-            "시트": source.get("sheet"), "학생": source.get("_students", []),
-        })
-
-    if unknown_sources:
+    class_sources, known_sources = _read_assignments(config, by_id)
+    if not known_sources:
         return {"ok": False, "message": "자료 목록이 바뀌었습니다. 준비 화면을 새로 고쳐 주세요."}
     if not class_sources:
         return {"ok": False, "message": "사용할 자료의 역할을 하나 이상 선택해 주세요."}
+
+    picks = {str(path): str(sid) for path, sid in (config.get("file_students") or {}).items()}
+    _everyone, asks, link_codes = _link_answers(class_sources, picks)
+    waiting = {ask["path"] for ask in asks if not ask["pick"]}
+    local_assignments = []
+    for class_label, roles in class_sources.items():
+        merged: dict[tuple, dict] = {}
+        for role, role_sources in roles.items():
+            for source in role_sources:
+                key = (source["source_id"], tuple(source["relative_paths"]))
+                item = merged.setdefault(key, {
+                    "source_id": source["source_id"], "roles": [], "반": class_label,
+                    "종류": source["kind"], "경로": source["relative_paths"],
+                    "시트": source.get("sheet"), "학생": source.get("_students", []),
+                })
+                item["roles"].append(role)
+                if role == "answer" and source["kind"] == "individual-files":
+                    item.update({"종류": source["kind"], "학생": source["_students"],
+                                 "화면반": source.get("화면반", class_label)})
+        local_assignments += merged.values()
 
     class_summaries = []
     all_codes: list[str] = []
@@ -564,8 +851,6 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
         has_answer = has_answer or bool(answer_sources)
 
         population, pop_codes = _merge_students(pop_sources)
-        _resolve_class_numbers([s for s in answer_sources if s.get("kind") == "individual-files"],
-                               infer_class_label(class_label) or "", population)
         answers, answer_codes = _merge_students(
             [s for s in answer_sources if s.get("kind") == "individual-files"]
         )
@@ -586,11 +871,12 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
         # 개별 파일로 쪼개라고 요구하거나 확인코드로 격상하지 않는다.
 
         unmatched_ids = sorted(set(answers) - set(population)) if population else sorted(answers)
-        for sid in sorted(set(answers) & set(population)):
-            if _names_differ(population[sid]["이름"], answers[sid]["이름"]):
-                codes.append("IDENTITY_CONFLICT")
+        unlinked = sum(1 for s in answer_sources if s.get("kind") == "individual-files"
+                       for path in s["relative_paths"] if path in waiting)
+        if unlinked:
+            codes += sorted(link_codes)
 
-        if population and authoritative_population and not unified_answers:
+        if population and authoritative_population and not unified_answers and not unlinked:
             missing_count = len(set(population) - set(answers))
         else:
             missing_count = None
@@ -613,7 +899,7 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
             "반": safe_class_label, "대상": len(population), "개별답안연결": len(answers),
             "통합답안자료": unified_answers, "답안형식": answer_exts,
             "미제출추정": missing_count,
-            "대상밖답안": len(unmatched_ids), "평가자료": len(eval_sources),
+            "대상밖답안": len(unmatched_ids), "학생미정답안": unlinked, "평가자료": len(eval_sources),
             "확인코드": codes,
         })
         local_classes.append({
@@ -648,6 +934,7 @@ def finalize_preparation(activity_dir, config: dict) -> dict:
         "활동폴더": str(root), "입력지문": scan["input_fingerprint"], "자료지문": source_signatures,
         "활동명": activity_name, "작성설정": local_writing_settings,
         "자료배정": local_assignments, "반별연결": local_classes,
+        "학생선택": {ask["path"]: ask["pick"] for ask in asks if ask["pick"]},
     }
     role_counts = defaultdict(int)
     for assignment in local_assignments:
@@ -691,6 +978,7 @@ class _PreparationServer(ThreadingHTTPServer):
         super().__init__(server_address, _PreparationHandler)
         self.activity_dir = activity_dir
         self.token = token
+        self.scan: dict | None = None  # 화면이 마지막으로 읽은 자료(로컬 전용)
 
 
 class _LocalHandler(BaseHTTPRequestHandler):
@@ -751,7 +1039,10 @@ class _PreparationHandler(_LocalHandler):
         elif path == FONT_PATH and FONT_FILE.is_file():
             self._send_bytes(FONT_FILE.read_bytes(), "font/woff2")
         elif path == "/api/scan" and self._authorized():
-            self._send_json(scan_activity(self.server.activity_dir))
+            self.server.scan = scan = scan_activity(self.server.activity_dir, include_private=True)
+            chosen = (_load_local_manifest(self.server.activity_dir) or {}).get("학생선택", {})
+            self._send_json({**scan, "file_students": chosen, "sources": [
+                {key: value for key, value in source.items() if key != "_students"} for source in scan["sources"]]})
         else:
             self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
 
@@ -762,11 +1053,16 @@ class _PreparationHandler(_LocalHandler):
         elif path == "/api/cancel":
             self._send_json({"ok": True, "message": "준비를 취소했습니다."})
             self._stop_server()
-        elif path != "/api/finalize":
+        elif path not in {"/api/finalize", "/api/match"}:
             self._send_json({"ok": False, "message": "찾을 수 없습니다."}, HTTPStatus.NOT_FOUND)
         else:
             try:
-                result = finalize_preparation(self.server.activity_dir, self._payload(1_000_000))
+                payload = self._payload(1_000_000)
+                if path == "/api/match":
+                    scan = self.server.scan or scan_activity(self.server.activity_dir, include_private=True)
+                    self._send_json(match_answers(scan, payload))
+                    return
+                result = finalize_preparation(self.server.activity_dir, payload)
             except ValueError as exc:  # JSONDecodeError도 여기에 든다
                 self._send_json({"ok": False, "message": str(exc)}, HTTPStatus.BAD_REQUEST)
                 return
@@ -850,7 +1146,7 @@ def _assigned_files(root: Path, manifest: dict, role: str) -> list[tuple[str, Pa
 
 def _scan_files(root: Path, item: dict) -> tuple[list[Path], list[Path]]:
     """자료 안의 (PDF, 사진) 경로를 쪽 순서대로 돌려준다."""
-    paths = sorted((root / rel for rel in item.get("경로") or []), key=lambda p: _natural_key(p.name))
+    paths = sorted((root / rel for rel in item.get("경로") or []), key=_natural_key)
     paths = [p for p in paths if p.is_file()]
     return ([p for p in paths if p.suffix.lower() == ".pdf"],
             [p for p in paths if p.suffix.lower() in IMAGE_SUFFIXES])

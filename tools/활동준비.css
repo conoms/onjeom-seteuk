@@ -17,7 +17,7 @@ h1,h2,p,ul{margin:0;padding:0}
 h1,h2{font-size:15px;font-weight:700;text-wrap:balance}
 p,li{text-wrap:pretty}
 ul{list-style:none}
-button,input{font:inherit;color:inherit}
+button,input,select{font:inherit;color:inherit}
 button{cursor:pointer;white-space:nowrap}
 button:disabled{cursor:default;opacity:.45}
 :focus-visible{outline:2px solid var(--ink);outline-offset:2px}
@@ -43,11 +43,24 @@ button:disabled{cursor:default;opacity:.45}
 .states .need{color:var(--alert);font-weight:600}
 .cap .field{width:200px;margin-left:auto}
 .rows{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
-.rows li{display:grid;grid-template-columns:minmax(0,1fr) 84px auto;align-items:center;gap:4px 14px;padding:10px 20px;border-top:1px solid var(--line)}
+.rows>li{display:grid;grid-template-columns:minmax(0,1fr) 84px auto;align-items:center;gap:4px 14px;padding:10px 20px;border-top:1px solid var(--line)}
 .rows .name{font-size:16px;font-weight:500;overflow-wrap:anywhere}
 .rows .meta{color:var(--soft);font-size:14px}
 .rows .warn{grid-column:1/-1;color:var(--alert);font-size:14px}
 .rows .field{min-height:38px;padding:0 10px;text-align:center}
+/* 학생을 정하지 못한 파일만 그 자료 아래에 펼친다 */
+.links{grid-column:1/-1}
+.links summary{display:inline-block;margin-left:-8px;padding:5px 8px;border-radius:var(--r);color:var(--soft);font-size:14px;font-weight:600;cursor:pointer;list-style:none}
+.links summary::-webkit-details-marker{display:none}
+.links summary::after{content:"";display:inline-block;width:6px;height:6px;margin:0 2px 2px 8px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(45deg)}
+.links details[open] summary::after{margin-bottom:-1px;transform:rotate(225deg)}
+.links summary:hover{background:var(--hover)}
+.links summary.need{color:var(--alert)}
+.links ul{margin-top:4px;padding:4px 14px;border-radius:8px;background:#fafafa}
+.links li{display:grid;grid-template-columns:minmax(0,1fr) 200px;align-items:center;gap:4px 14px;padding:8px 0}
+.links li+li{border-top:1px solid var(--line)}
+.links .file{overflow-wrap:anywhere}
+.links .field{text-align:left}
 .roles{display:flex;gap:2px;padding:3px;border-radius:8px;background:var(--hover)}
 .roles button{min-width:58px;min-height:34px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:var(--soft);font-size:14px;font-weight:600}
 .roles button:hover{color:var(--ink)}
@@ -88,7 +101,9 @@ th,td{padding:10px 0;border-bottom:1px solid var(--line)}
   .work{padding:12px}
   .cap{flex-wrap:wrap;gap:4px 16px}
   .cap .field{width:100%}
-  .rows li{grid-template-columns:minmax(0,1fr) 84px}
+  .rows>li{grid-template-columns:minmax(0,1fr) 84px}
+  .links li{grid-template-columns:minmax(0,1fr)}
+  .links .field{min-height:44px}
   .roles{grid-column:1/-1}
   .roles button{flex:1;min-height:44px}
 }
