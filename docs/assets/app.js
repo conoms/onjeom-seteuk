@@ -242,24 +242,36 @@
     remove.addEventListener("click", () => { put(false); file.focus({ preventScroll: true }); });
   })();
 
-  // 5. 규칙 승인: 다음 초안이 차례로 바뀐다
+  // 5. 규칙 적용: 누른 규칙이 초안의 해당 구절을 고친다
   (() => {
-    const box = one("#rules"), button = one("button", box), items = all("li", box);
-    const hide = (li, on) => { one(".before", li).setAttribute("aria-hidden", String(on)); one(".after", li).setAttribute("aria-hidden", String(!on)); };
-    items.forEach((li) => hide(li, false));
-    let on = false, run = 0;
-    button.addEventListener("click", () => {
-      on = !on; const id = ++run;
-      toggleLabel(button, on);
-      items.forEach(async (li, i) => {
-        await wait(i * 260);
-        if (id !== run) return;
-        if (on) { li.classList.add("striking"); await wait(380); if (id !== run) return; }
-        else li.classList.remove("striking");
-        li.classList.toggle("changed", on);
-        hide(li, on);
-      });
+    const box = one("#rules"), rules = all("li button", box), whole = one("#rules-all"), count = one(".count b", box);
+    const runs = new Map();
+    let touched = false;
+    const isOn = (b) => b.getAttribute("aria-pressed") === "true";
+    const apply = async (button, on) => {
+      const fix = one(`.fix[data-rule="${button.dataset.rule}"]`, box), run = (runs.get(button) || 0) + 1;
+      runs.set(button, run);
+      button.setAttribute("aria-pressed", String(on));
+      const n = rules.filter(isOn).length;
+      count.textContent = n;
+      toggleLabel(whole, n === rules.length);
+      if (on) { fix.classList.add("striking"); await wait(360); if (runs.get(button) !== run) return; }
+      else fix.classList.remove("striking");
+      fix.classList.toggle("changed", on);
+      const now = one(on ? "ins" : "del", fix);
+      if (!calm.matches) now.animate([{ backgroundSize: on ? "0 100%" : "0 1.5px", opacity: .2 }, { opacity: 1 }], { duration: 420, easing: "cubic-bezier(.22,1,.36,1)" });
+    };
+    rules.forEach((b) => b.addEventListener("click", () => { touched = true; apply(b, !isOn(b)); }));
+    whole.addEventListener("click", async () => {
+      touched = true;
+      const on = rules.some((b) => !isOn(b));
+      for (const b of rules.filter((x) => isOn(x) !== on)) { apply(b, on); await wait(on ? 240 : 60); }
     });
+    onceSeen(box, async () => {
+      if (calm.matches) return;
+      await wait(900);
+      for (const b of rules.slice(0, 2)) { if (touched) return; apply(b, true); await wait(1100); }
+    }, .5);
   })();
 
   // 6. 고르는 단추: 화면 보기, 설치할 앱

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="수행평가 답안과 채점 결과로 교과 세특 초안을 작성하는 AI 플러그인. 문장마다 근거가 된 학생 답안을 표시합니다.">
+  <meta name="description" content="서·논술형 답안과 채점 결과로 교과 세특 초안을 작성하는 AI 플러그인. 문장마다 근거가 된 학생 답안을 표시합니다.">
   <meta name="theme-color" content="#ffffff">
-  <title>온점: 근거 있는 세특 초안</title>
+  <title>온점: 서·논술형 평가 기반 세특</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect x='8' y='8' width='84' height='84' rx='16' fill='%231a1a1a'/%3E%3Ccircle cx='50' cy='50' r='17' fill='%23ffdf3d'/%3E%3C/svg%3E">
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/wanteddev/wanted-sans@v1.0.3/packages/wanted-sans/fonts/webfonts/variable/split/WantedSansVariable.min.css">
@@ -27,7 +27,7 @@
 
   <main id="main">
     <section class="hero frame" aria-labelledby="hero-title">
-      <h1 id="hero-title">근거 있는 세특 초안<span class="dot" aria-hidden="true"></span></h1>
+      <h1 id="hero-title">서·논술형 평가 기반 세특<span class="dot" aria-hidden="true"></span></h1>
       <p>초안의 문장과 학생 답안을 같은 번호로 연결합니다. 평가와 최종 판단은 교사가 합니다.</p>
       <a class="button" href="#start">설치 방법</a>
 
@@ -142,18 +142,29 @@
         <div class="lead">
           <h2>고친 내용을 다음 세특에 반영</h2>
           <p>초안은 교사가 검토하고 고쳐 확정합니다. 고친 내용은 규칙으로 정리합니다. 교사가 승인한 규칙을 다음 세특에 적용합니다.</p>
+          <p class="small">규칙은 실제 글쓰기·말하기 활동 5개에서 교사가 승인한 것입니다. 초안은 가상입니다.</p>
         </div>
         <div class="panel rules" id="rules">
-          <div class="rule">
-            <p>능력을 칭찬하는 말보다 학생이 실제로 한 일을 쓴다.</p>
-            <button class="button" type="button" aria-pressed="false" data-on="승인 취소" data-off="규칙 승인">규칙 승인</button>
+          <div class="next">
+            <div class="next-head">
+              <h3>다음 세특 초안</h3>
+              <span class="count" role="status"><b>0</b> / 6개 규칙 적용</span>
+            </div>
+            <p id="next-text"><span class="fix" data-rule="6"><del>잔반 그래프를 연결해</del><ins>요일별로 남은 음식의 양을 비교한 그래프를 제시하며</ins></span> 급식 문제를 제기하고, 남은 음식을 <span class="fix" data-rule="4"><del>산과 탑, 파도에</del><ins>산에</ins></span> 빗대어 심각성을 드러냄. <span class="fix" data-rule="5"><del>골고루 먹으면 되지 않느냐는 말에</del><ins>개인의 식습관 문제라는 반론에</ins></span> 원인이 배식 방식에 있다고 답하고, <span class="fix" data-rule="1"><del>배식 시간 증가 반론에는</del><ins>배식 시간이 늘어날 수 있다는 반론에는</ins></span> 배식대를 나누는 방법을 제안함. <span class="fix" data-rule="3"><del>손짓과 눈빛으로</del><ins>비언어적 표현으로</ins></span> 핵심 내용을 강조함.<span class="fix" data-rule="2"><del> 다만 근거의 보완이 필요함.</del><ins></ins></span></p>
           </div>
-          <h3>다음 세특 초안</h3>
-          <ul>
-            <li><span class="before">환경에 대한 관심이 깊고 문제 해결력이 뛰어남.</span><span class="after">쓰레기가 몰린 까닭을 쓰레기통이 없는 버스 정류장에서 찾음.</span></li>
-            <li><span class="before">성실한 태도로 탐구하며 책임감이 돋보임.</span><span class="after">빈 교실에 불이 켜진 횟수를 2주 동안 기록하여 문제를 수치로 드러냄.</span></li>
-            <li><span class="before">논리적으로 사고하는 능력이 우수함.</span><span class="after">학생 80명의 응답과 위험 지점 지도를 모아 우회전 차량이 문제임을 밝힘.</span></li>
-          </ul>
+          <div class="rules-head">
+            <h3>교사가 승인한 규칙</h3>
+            <button class="plain-button" type="button" id="rules-all" data-on="모두 해제" data-off="모두 적용">모두 적용</button>
+          </div>
+          <ol>
+            <li><button type="button" aria-pressed="false" data-rule="1"><span class="tick" aria-hidden="true"></span><span class="what">압축한 명사구를 문장으로 풀어 쓴다</span><span class="from"><span>12월 22일</span> <span>논증 글쓰기</span> <span>고친 초안 44건 중 22건</span></span></button></li>
+            <li><button type="button" aria-pressed="false" data-rule="2"><span class="tick" aria-hidden="true"></span><span class="what">부족한 점을 덧붙이지 않고 확인한 수행만 쓴다</span><span class="from"><span>12월 22일</span> <span>논증 글쓰기</span> <span>고친 초안 13건 중 9건</span></span></button></li>
+            <li><button type="button" aria-pressed="false" data-rule="3"><span class="tick" aria-hidden="true"></span><span class="what">일상어보다 교과 개념어를 쓴다</span><span class="from"><span>12월 23일</span> <span>독서 라디오 방송</span></span></button></li>
+            <li><button type="button" aria-pressed="false" data-rule="4"><span class="tick" aria-hidden="true"></span><span class="what">비유는 나열하지 않고 핵심 하나만 남긴다</span><span class="from"><span>12월 24일</span> <span>성찰 글쓰기</span> <span>고친 곳 10건</span></span></button></li>
+            <li><button type="button" aria-pressed="false" data-rule="5"><span class="tick" aria-hidden="true"></span><span class="what">학생의 구어체를 문어체로 바꾼다</span><span class="from"><span>12월 24일</span> <span>연설문 쓰기</span> <span>고친 초안 11건 중 4건</span></span></button></li>
+            <li><button type="button" aria-pressed="false" data-rule="6"><span class="tick" aria-hidden="true"></span><span class="what">자료 이름은 내용이 드러나게 쓴다</span><span class="from"><span>12월 27일</span> <span>진로 발표</span> <span>고친 곳 10건</span></span></button></li>
+          </ol>
+          <p class="hint">규칙을 누르면 초안에 적용됩니다.</p>
         </div>
       </article>
 

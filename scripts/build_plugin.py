@@ -25,7 +25,7 @@ FILES = ("SKILL.md", "AGENTS.md", "LICENSE", "pyproject.toml", "requirements.txt
 FOLDERS = ("scripts", "tools", "references", "wiki", "examples", "agents")
 RECORDS = ("성장", "활동이력")
 SKIP = {"tests", "__pycache__", "build_plugin.py"}
-ABOUT = "수행평가 답안과 교사의 채점 결과로 근거가 표시된 세특 초안을 만듭니다."
+ABOUT = "서·논술형 답안과 교사의 채점 결과로 근거가 표시된 세특 초안을 만듭니다."
 README = f"""# 온점
 
 {ABOUT} 학생의 이름과 학번은 AI에 보내지 않고, 문장마다 학생 답안의 어느 부분을 근거로 했는지 표시합니다.
@@ -71,7 +71,7 @@ def settings() -> dict[str, dict]:
         ".claude-plugin/plugin.json": {**about, "displayName": "온점"},
         ".codex-plugin/plugin.json": {
             **about, "skills": "./skills/", "hooks": "./hooks/codex.json",
-            "interface": {"displayName": "온점", "shortDescription": "근거 있는 세특 초안", "longDescription": ABOUT,
+            "interface": {"displayName": "온점", "shortDescription": "서·논술형 평가 기반 세특", "longDescription": ABOUT,
                           "developerName": "ghga20-ui", "category": "Productivity", "websiteURL": SITE}},
         # Windows의 Codex는 훅을 cmd나 PowerShell로 실행한다. 두 곳에서 모두 통하는 모양으로 적는다.
         "hooks/codex.json": {"hooks": {"PreToolUse": [group(
