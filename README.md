@@ -4,7 +4,7 @@
 
 > 생성 결과는 초안입니다. 교사가 검수하기 전에는 NEIS에 입력하지 마세요. 최신 학교생활기록부 기재요령과 학교 기준에 맞는지는 교사가 최종 확인해야 합니다.
 
-[소개 페이지](https://ghga20-ui.github.io/seteuk-harness/)에서 작업 순서와 화면을 먼저 볼 수 있습니다. 저장소와 플러그인 이름은 `seteuk-harness`입니다.
+[소개 페이지](https://ghga20-ui.github.io/seteuk-harness/)에서 작업 순서와 화면을 먼저 볼 수 있습니다. 저장소 이름은 `seteuk-harness`, 플러그인과 명령어 이름은 `onjeom`입니다.
 
 ![왼쪽에 학생 답안, 오른쪽에 세특 초안을 두고 같은 번호의 형광펜으로 근거를 연결한 검수 화면](docs/assets/screen-review.png)
 
@@ -44,8 +44,8 @@ API 키를 발급받거나 사용료를 따로 결제하지 않습니다. 이미
 
 | 앱 | 설치 명령 | 설치한 뒤 할 일 |
 |---|---|---|
-| Claude | `claude plugin install seteuk-harness --marketplace ghga20-ui/seteuk-harness` | 새 대화 시작 |
-| ChatGPT(Codex) | `codex plugin marketplace add ghga20-ui/seteuk-harness`<br>`codex plugin add seteuk-harness@onjeom` | 앱을 다시 시작한 뒤 `설정 > Hooks`에서 온점의 훅 승인 |
+| Claude | `claude plugin install onjeom --marketplace ghga20-ui/seteuk-harness` | 새 대화 시작 |
+| ChatGPT(Codex) | `codex plugin marketplace add ghga20-ui/seteuk-harness`<br>`codex plugin add onjeom@onjeom` | 앱을 다시 시작한 뒤 `설정 > Hooks`에서 온점의 훅 승인 |
 | Antigravity | `agy plugin install https://github.com/ghga20-ui/seteuk-harness/tree/plugin` | 새 대화 시작 |
 
 명령을 입력하기 어렵거나 컴퓨터에 `git`이 없으면 앱의 대화창에 다음 문장을 붙여 넣습니다. AI가 해당 앱에 플러그인을 설치합니다.
@@ -64,10 +64,10 @@ https://ghga20-ui.github.io/seteuk-harness/install.md 를 읽고 온점을 설�
 새 폴더를 열고 새 대화에 다음과 같이 입력합니다. ChatGPT에서는 `/` 대신 `$`를 씁니다.
 
 ~~~text
-/seteuk-harness 연습용 자료로 세특 작성
+/onjeom 연습용 자료로 세특 작성
 ~~~
 
-연습용 자료는 가상 학생 8명의 채점표와 그중 7명의 답안입니다. 미제출 학생 1명과 답안이 짧은 학생 1명이 있어 경고 표시도 확인할 수 있습니다. 손글씨 답안을 연습하려면 `/seteuk-harness 손글씨 연습용 자료로 세특 작성`이라고 입력합니다.
+연습용 자료는 가상 학생 8명의 채점표와 그중 7명의 답안입니다. 미제출 학생 1명과 답안이 짧은 학생 1명이 있어 경고 표시도 확인할 수 있습니다. 손글씨 답안을 연습하려면 `/onjeom 손글씨 연습용 자료로 세특 작성`이라고 입력합니다.
 
 ### 3. 첫 실행
 
@@ -77,8 +77,8 @@ https://ghga20-ui.github.io/seteuk-harness/install.md 를 읽고 온점을 설�
 
 | 앱 | 명령어 |
 |---|---|
-| Claude, Antigravity | `/seteuk-harness` |
-| ChatGPT | `$seteuk-harness` |
+| Claude, Antigravity | `/onjeom` |
+| ChatGPT | `$onjeom` |
 
 **온점은 명령어를 입력해야 실행됩니다.** 명령어 없이 세특 작성만 요청하면 온점이 실행되지 않아, 이름 가림 처리 없이 채점표가 전송될 수 있습니다. 새 대화에서 작업을 이어갈 때도 명령어를 먼저 입력합니다.
 
@@ -103,7 +103,7 @@ https://ghga20-ui.github.io/seteuk-harness/install.md 를 읽고 온점을 설�
 
 ### 검수
 
-검수 화면에서 고친 내용은 활동 폴더의 `세특 결과`에 자동으로 저장됩니다. 검수를 마치면 대화창에 **"검수 완료"**라고 입력합니다. 새 대화라면 `/seteuk-harness 검수 완료`라고 입력합니다.
+검수 화면에서 고친 내용은 활동 폴더의 `세특 결과`에 자동으로 저장됩니다. 검수를 마치면 대화창에 **"검수 완료"**라고 입력합니다. 새 대화라면 `/onjeom 검수 완료`라고 입력합니다.
 
 | 파일 | 내용 |
 |---|---|

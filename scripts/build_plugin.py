@@ -18,8 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import setup_guard  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-NAME = "seteuk-harness"
-SITE = f"https://ghga20-ui.github.io/{NAME}/"
+NAME = "onjeom"  # 플러그인과 명령어 이름. 저장소 이름은 seteuk-harness다
+REPO_URL = "https://github.com/ghga20-ui/seteuk-harness"
+SITE = "https://ghga20-ui.github.io/seteuk-harness/"
 FILES = ("SKILL.md", "AGENTS.md", "LICENSE", "pyproject.toml", "requirements.txt")
 FOLDERS = ("scripts", "tools", "references", "wiki", "examples", "agents")
 RECORDS = ("성장", "활동이력")
@@ -30,7 +31,7 @@ README = f"""# 온점
 {ABOUT} 학생의 이름과 학번은 AI에 보내지 않고, 문장마다 학생 답안의 어느 부분을 근거로 했는지 표시합니다.
 
 이 가지는 Claude, ChatGPT(Codex), Antigravity가 내려받는 플러그인입니다. `scripts/build_plugin.py`가 만들므로 직접 고치지 않습니다.
-설치 방법과 사용법은 [온점 저장소](https://github.com/ghga20-ui/{NAME})와 [소개 페이지]({SITE})에 있습니다.
+설치 방법과 사용법은 [온점 저장소]({REPO_URL})와 [소개 페이지]({SITE})에 있습니다.
 """
 IN_REPO = '"~/.claude/skills/seteuk-harness/scripts/pii_guard.cmd"'
 IN_PLUGIN = f"""'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{NAME}/scripts/pii_guard.cmd'"""
@@ -61,7 +62,7 @@ def skill() -> dict[str, bytes]:
 def settings() -> dict[str, dict]:
     """앱마다 읽는 설정 파일. Claude의 훅은 SKILL.md에 있어 온점을 부른 대화에서만 켜진다."""
     about = {"name": NAME, "version": version(), "description": ABOUT, "author": {"name": "ghga20-ui"},
-             "homepage": SITE, "repository": f"https://github.com/ghga20-ui/{NAME}", "license": "MIT"}
+             "homepage": SITE, "repository": REPO_URL, "license": "MIT"}
 
     def group(host: str, **command: str) -> dict:
         return {"matcher": setup_guard.MATCHERS[host], "hooks": [{"type": "command", **command, "timeout": 10}]}

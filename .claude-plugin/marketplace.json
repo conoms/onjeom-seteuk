@@ -4,7 +4,7 @@
   "metadata": { "description": "온점: 근거 있는 세특 초안" },
   "plugins": [
     {
-      "name": "seteuk-harness",
+      "name": "onjeom",
       "displayName": "온점",
       "description": "수행평가 답안과 교사의 채점 결과로 근거가 표시된 세특 초안을 만듭니다.",
       "source": { "source": "archive", "url": "https://codeload.github.com/ghga20-ui/seteuk-harness/zip/refs/heads/plugin" }

@@ -68,7 +68,7 @@ jobs:
       - name: Build the plugin and prepare twice
         run: |
           python scripts/build_plugin.py plugin-out
-          scripts=plugin-out/skills/seteuk-harness/scripts
+          scripts=plugin-out/skills/onjeom/scripts
           run="sh $scripts/setup.sh"
           python="$HOME/.seteuk-harness/python/bin/python3"
           if [ "$RUNNER_OS" = Windows ]; then
@@ -109,7 +109,7 @@ jobs:
       - name: Publish a new version
         run: |
           python3 scripts/build_plugin.py "$RUNNER_TEMP/out"
-          file=skills/seteuk-harness/pyproject.toml
+          file=skills/onjeom/pyproject.toml
           new=$(grep '^version' "$RUNNER_TEMP/out/$file")
           parent=
           if git fetch -q --depth 1 origin plugin; then

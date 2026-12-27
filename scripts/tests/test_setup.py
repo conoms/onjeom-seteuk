@@ -17,7 +17,7 @@ import prepare_activity  # noqa: E402
 import setup  # noqa: E402
 import setup_guard  # noqa: E402
 
-NAME = "seteuk-harness"
+NAME = "seteuk-harness"  # 기록 폴더와 예전 설치 자리의 이름
 
 
 @pytest.fixture(scope="module")
@@ -35,7 +35,7 @@ def home(tmp_path, monkeypatch, plugin):
         monkeypatch.setenv(key, str(folder))
     for key in ("CLAUDE_CONFIG_DIR", "CODEX_HOME"):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr(setup, "SOURCE", plugin / "skills" / NAME)
+    monkeypatch.setattr(setup, "SOURCE", plugin / "skills" / build_plugin.NAME)
     monkeypatch.setattr(setup, "newer", lambda _now: None)
     return folder
 
@@ -117,11 +117,11 @@ def load(path):
 
 def test_plugin_describes_one_version_to_every_app(plugin):
     manifests = [load(plugin / f".{app}-plugin" / "plugin.json") for app in ("claude", "codex", "antigravity")]
-    assert {(m["name"], m["version"]) for m in manifests} == {(NAME, build_plugin.version())}
+    assert {(m["name"], m["version"]) for m in manifests} == {(build_plugin.NAME, build_plugin.version())}
     for where in (".claude-plugin", ".agents/plugins"):
         market = load(REPO / where / "marketplace.json")
         assert market["name"] == "onjeom"
-        assert [p["name"] for p in market["plugins"]] == [NAME]
+        assert [p["name"] for p in market["plugins"]] == [build_plugin.NAME]
         source = market["plugins"][0]["source"]
         assert source.get("ref") == "plugin" or source["url"].endswith("/refs/heads/plugin")
     # 저장소에 두면 git으로 받은 스킬 폴더가 플러그인으로 바뀌어 명령 이름이 달라진다
@@ -130,17 +130,17 @@ def test_plugin_describes_one_version_to_every_app(plugin):
 
 def test_plugin_runs_only_when_called_by_name(plugin):
     """세특과 상관없는 대화에서 저절로 켜져 파일을 막지 않는다."""
-    skill = plugin / "skills" / NAME
+    skill = plugin / "skills" / build_plugin.NAME
     front = (skill / "SKILL.md").read_text(encoding="utf-8").split("---")[1]
-    assert "\ndisable-model-invocation: true\n" in front
-    assert f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{NAME}/scripts/pii_guard.cmd' in front
+    assert "\nname: onjeom\n" in front and "\ndisable-model-invocation: true\n" in front
+    assert f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{build_plugin.NAME}/scripts/pii_guard.cmd' in front
     assert "allow_implicit_invocation: false" in (skill / "agents" / "openai.yaml").read_text(encoding="utf-8")
     # Claude가 저절로 읽는 이름이라, 있으면 모든 대화에서 훅이 돈다
     assert not (plugin / "hooks" / "hooks.json").exists()
 
 
 def test_personal_records_are_never_distributed(plugin):
-    skill = plugin / "skills" / NAME
+    skill = plugin / "skills" / build_plugin.NAME
     for part in setup.RECORDS:
         assert [p.name for p in (skill / "wiki" / part).iterdir()] == ["_템플릿.md"]
     names = {p.name for p in plugin.rglob("*")}
@@ -172,7 +172,7 @@ def test_plugin_hook_command_blocks_canary(plugin, app, home, tmp_path, monkeypa
 
 def test_first_steps_are_not_blocked_by_the_hook(plugin, home, tmp_path):
     """준비 명령과 점검 명령은 절대 경로로 불러도 실행된다. 막히면 매번 첫 단계에서 멈춘다."""
-    scripts = (plugin / "skills" / NAME / "scripts").as_posix()
+    scripts = (plugin / "skills" / build_plugin.NAME / "scripts").as_posix()
     for command in (f'"{scripts}/setup.cmd"', f'& "{scripts}/setup.cmd"', f'sh "{scripts}/setup.sh"', f'& "{scripts}/setup.cmd" remove',
                     f'python "{scripts}/setup_guard.py" check', f'"C:/사용자/python.exe" "{scripts}/setup_guard.py" check'):
         ask = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
@@ -190,7 +190,7 @@ def test_first_steps_are_not_blocked_by_the_hook(plugin, home, tmp_path):
 
 def test_check_in_plugin_never_asks_to_register(plugin, home):
     """훅이 플러그인에 들어 있으므로 등록을 권하면 같은 훅이 두 번 돈다."""
-    got = subprocess.run([sys.executable, "-I", str(plugin / "skills" / NAME / "scripts" / "setup_guard.py"), "check"], capture_output=True, timeout=60)
+    got = subprocess.run([sys.executable, "-I", str(plugin / "skills" / build_plugin.NAME / "scripts" / "setup_guard.py"), "check"], capture_output=True, timeout=60)
     out = got.stdout.decode("utf-8")
     assert "register" not in out and "설정 > Hooks" in out
 
@@ -220,7 +220,7 @@ def test_check_tells_whether_only_approval_is_left(home, tmp_path, monkeypatch, 
 
 
 def test_setup_scripts_keep_their_line_endings(plugin):
-    for root in (REPO, plugin / "skills" / NAME):
+    for root in (REPO, plugin / "skills" / build_plugin.NAME):
         cmd, sh = (root / "scripts" / "setup.cmd").read_bytes(), (root / "scripts" / "setup.sh").read_bytes()
         assert cmd.isascii() and cmd.count(b"\n") == cmd.count(b"\r\n")
         assert b"\r" not in sh + (root / "scripts" / "setup_call.txt").read_bytes()

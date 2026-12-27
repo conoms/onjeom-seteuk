@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from openpyxl import Workbook
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
@@ -170,8 +171,9 @@ def test_shell_allows_official_cli_and_blocks_bypass(tmp_path):
     assert bad_inline["decision"] == "deny"
 
 
-def test_wiki_write_blocks_tokens_and_student_ids():
-    wiki_file = r"C:\Users\teacher\.claude\skills\seteuk-harness\wiki\활동이력\2026-12_테스트.md"
+@pytest.mark.parametrize("folder", [r".claude\skills\seteuk-harness", ".seteuk-harness", r".codex\plugins\cache\onjeom\onjeom\0.5.0\skills\onjeom"])
+def test_wiki_write_blocks_tokens_and_student_ids(folder):
+    wiki_file = rf"C:\Users\teacher\{folder}\wiki\활동이력\2026-12_테스트.md"
     bad_tok = _run_hook({
         "toolCall": {"name": "write_file", "args": {"Path": wiki_file, "Content": "학생 S-19E8 우수"}}
     })

@@ -204,7 +204,7 @@ def _nfc(text: str) -> str:
 
 def _is_skill_source_path(path_str: str) -> bool:
     norm = _nfc(path_str).replace("\\", "/").lower()
-    return "/seteuk-harness/tools/" in norm or "/seteuk-harness/scripts/" in norm
+    return re.search(r"/(?:seteuk-harness|skills/onjeom)/(?:tools|scripts)/", norm) is not None
 
 
 def _session_root(cwd: str) -> Path | None:
@@ -477,7 +477,7 @@ def check_file_write(path_str: str, contents: list[str]) -> str | None:
                 )
 
     # 위키 오염 차단 (토큰 S-XXXX / 5자리 학번 금지)
-    if re.search(r"/\.?seteuk-harness/wiki/", norm) and name != "규칙.json":
+    if re.search(r"/(?:\.?seteuk-harness|skills/onjeom)/wiki/", norm) and name != "규칙.json":
         joined = "\n".join(c for c in contents if isinstance(c, str))
         if WIKI_TOKEN_RE.search(joined):
             return "개인정보 보호 차단: 위키 파일에 학생 토큰(S-XXXX)을 기록할 수 없습니다."

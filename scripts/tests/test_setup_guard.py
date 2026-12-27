@@ -84,7 +84,7 @@ def test_only_setup_may_run_before_python_is_there(tmp_path, monkeypatch):
     def shell(command):
         return {"session_id": "x", "tool_name": "Bash", "tool_input": {"command": command, "description": "준비"}, "cwd": str(tmp_path)}
 
-    folder = r"C:\Users\홍 길동\.claude\plugins\cache\onjeom\seteuk-harness\0.5.0\skills\seteuk-harness\scripts"
+    folder = r"C:\Users\홍 길동\.claude\plugins\cache\onjeom\onjeom\0.5.0\skills\onjeom\scripts"
     for ok in (f'& "{folder}\\setup.cmd"', f'"{folder.replace(chr(92), "/")}/setup.cmd"', 'sh "/Users/a b/seteuk-harness/scripts/setup.sh"'):
         assert b"deny" not in _raw(shell(ok), env), ok
     for bad in ("cat 채점표.csv", f'cat 채점표.csv; "{folder}\\setup.cmd"', f'& "{folder}\\setup.cmd"; dir', f'& "{folder}\\setup.cmd" && dir',
