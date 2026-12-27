@@ -97,15 +97,27 @@ class Activity:
         return self.run("verify_seteuk", merged, "--profile", self.work / "활동프로파일.json",
                         "--sources", self.work / "토큰본.json", *extra, code=code)
 
+    def review_packets(self, drafts, *extra):
+        """검수 묶음을 만들어 읽는다. 묶음에는 실명과 학번이 없어야 한다."""
+        made = json.loads(self.run("manage_run", "prepare-review", "--drafts", drafts, *extra))
+        packets = [read(self.work / name) for name in made["packets"]]
+        self.assert_anonymous(json.dumps(packets, ensure_ascii=False))
+        return made, packets
+
+    def merge_review(self, drafts, students, code=0):
+        result = write(self.work / "의미검수결과-01.json", {"students": students})
+        return json.loads(self.run("manage_run", "merge-review", "--drafts", drafts, "--review", result,
+                                   "--out", self.work / "토큰초안_검수.json", code=code))
+
     def semantic_review(self, merged):
-        """모든 짝과 짝없음에 의미 검수 결과를 하나씩 붙여 합친다."""
-        students = [{"토큰": s["토큰"], "의미검수": [
+        """묶음 파일만 보고 신호가 없는 학생은 원문 대조, 나머지는 자세히 검수해 합친다."""
+        _made, packets = self.review_packets(merged)
+        students = [{"토큰": s["토큰"], "어긋남": []} if packet["검수"] == "대조" else {"토큰": s["토큰"], "의미검수": [
             {"pair_id": p["id"], "verdict": "PASS", "code": None, "reason": None} for p in s["짝"]] + [
             {"pair_id": n["id"], "verdict": "REVIEW", "code": "NO_EVIDENCE", "reason": "답안에서 확인되지 않음"}
-            for n in s["짝없음"]]} for c in read(merged)["classes"] for s in c["students"]]
-        result = write(self.work / "의미검수결과-01.json", {"students": students})
+            for n in s["짝없음"]]} for packet in packets for s in packet["students"]]
+        assert self.merge_review(merged, students)["remaining"] == 0
         out = self.work / "토큰초안_검수.json"
-        self.run("manage_run", "merge-review", "--drafts", merged, "--review", result, "--out", out)
         self.verify_tokens(out, "--require-semantic-review")
         return out
 
@@ -365,3 +377,77 @@ def test_changed_scores_need_a_new_semantic_review(two_classes):
     write(scores, data)
     assert "SEMANTIC_REVIEW_STALE" in act.verify_tokens(merged, code=1)
     assert "SEMANTIC_REVIEW_STALE" in act.finalize(merged, code=1)
+
+
+def test_every_student_is_compared_with_the_answer(two_classes):
+    """위험 신호가 없는 학생도 원문 대조를 거쳐야 저장되고, 어긋난 구절만 검수 화면에 오른다."""
+    act = two_classes
+    act.tokenize_score("총점")
+    act.plan()
+    act.prepare_groups()
+
+    def quiet(item):
+        phrase = " ".join(item["본문"].split()[-4:]).rstrip(".")
+        return {"토큰": item["토큰"], "세특": f"{OPENING} '{phrase}'라는 관찰에서 출발하여 문제를 정함.", "예외": False,
+                "짝": [{"id": "P01", "출처": "답안", "세특": phrase, "원문": phrase}], "짝없음": [], "의미검수대상": False}
+
+    merged = act.save_groups(quiet)
+    assert "REVIEW_NEEDED" not in act.verify_tokens(merged)
+    assert "CROSSCHECK_MISSING" in act.verify_tokens(merged, "--require-semantic-review", code=1)
+    assert "CROSSCHECK_MISSING 4건" in act.finalize(merged, code=1)
+
+    made, (packet,) = act.review_packets(merged)
+    assert (made["crosscheck"], made["detail"], packet["검수"]) == (4, 0, "대조")
+    assert all(s["답안"] and s["세특"] and s["점수"] for s in packet["students"])
+    tokens = [s["토큰"] for s in packet["students"]]
+    off = {"pair_id": "P01", "code": "SOURCE_MISMATCH", "reason": "답안과 뜻이 반대임"}
+
+    # 형식이 틀리거나, 문체를 지적하거나, 묶음을 만든 뒤 초안이 바뀌면 합치지 않는다.
+    for bad, code in (([{**off, "pair_id": "P99"}], "REVIEW_PAIR_UNKNOWN"),
+                      ([{**off, "code": "GENERIC_PRAISE"}], "REVIEW_CODE_NOT_ALLOWED")):
+        assert act.merge_review(merged, [{"토큰": tokens[0], "어긋남": bad}], code=2)["code"] == code
+    original = read(merged)
+    changed = read(merged)
+    changed["classes"][0]["students"][0]["세특"] += " 고침."
+    write(merged, changed)
+    first = changed["classes"][0]["students"][0]["토큰"]
+    assert act.merge_review(merged, [{"토큰": first, "어긋남": []}], code=2)["code"] == "REVIEW_PACKET_CHANGED"
+    write(merged, original)
+
+    # 한 명이라도 빠지면 저장이 막히고, 남은 학생만 다시 묶인다.
+    done = act.merge_review(merged, [{"토큰": tokens[0], "어긋남": [off]}] + [
+        {"토큰": token, "어긋남": []} for token in tokens[1:3]])
+    assert (done["review"], done["remaining"]) == (1, 1)
+    out = act.work / "토큰초안_검수.json"
+    assert "CROSSCHECK_MISSING 1건" in act.finalize(out, code=1)
+    made, (packet,) = act.review_packets(out)
+    assert [s["토큰"] for s in packet["students"]] == tokens[3:]
+    assert act.merge_review(out, [{"토큰": tokens[3], "어긋남": []}])["remaining"] == 0
+    act.finalize(out)
+    act.save_draft(4)
+    flagged = {s["토큰"]: {r["code"] for r in s["우선검수사유"]} for s in act.review_bundle()["students"]}
+    assert [token for token in tokens if "SOURCE_MISMATCH" in flagged[token]] == tokens[:1]
+
+    # 검수 뒤에 답안이 바뀐 학생만 다시 대조한다.
+    answers = act.work / "토큰본.json"
+    data = read(answers)
+    data["items"][0]["본문"] += " 덧붙인 말."
+    write(answers, data)
+    assert "SEMANTIC_REVIEW_STALE 1건" in act.finalize(out, code=1)
+    made, _packets = act.review_packets(out)
+    assert made["crosscheck"] == 1
+    made, _packets = act.review_packets(out, "--detail", tokens[1], "--detail", tokens[2])
+    assert made["detail"] == 2
+
+
+def test_flagged_students_cannot_pass_with_a_light_check(two_classes):
+    act = two_classes
+    act.tokenize_score("총점")
+    act.plan()
+    act.prepare_groups()
+    merged = act.save_groups(draft_from)
+    made, packets = act.review_packets(merged)
+    assert (made["crosscheck"], made["detail"]) == (0, 4)
+    assert all(s["검수이유"] for packet in packets for s in packet["students"])
+    token = packets[0]["students"][0]["토큰"]
+    assert act.merge_review(merged, [{"토큰": token, "어긋남": []}], code=2)["code"] == "REVIEW_DETAIL_REQUIRED"

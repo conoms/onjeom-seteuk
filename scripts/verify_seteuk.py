@@ -46,6 +46,9 @@ SEMANTIC_REVIEW_CODES = {
     "LOW_CONFIDENCE", "SPEAKER_UNCLEAR", "PAIR_STALE", "LEAP",
     "INDIVIDUALITY_WEAK", "GENERIC_PRAISE", "ACTIVITY_LISTING",
 }
+# 위험 신호가 없는 학생은 초안이 답안의 뜻과 맞는지만 본다. 문체나 구성은 이 단계에서 지적하지 않는다.
+CROSSCHECK_SCOPE = "원문 대조"
+CROSSCHECK_CODES = {"SOURCE_MISMATCH", "NO_EVIDENCE", "ATTRIBUTION_ERROR"}
 NO_EVALUATION = {"", "없음", "미정", "미확인", "-", "None", "null"}
 VAGUE_SEMANTIC_REVIEW_CODES = {"TEACHER_REVIEW"}
 
@@ -477,10 +480,16 @@ def review_fingerprint(student: dict) -> str:
     return hashlib.sha256(json.dumps(seen, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
-def review_basis(profile: dict | None, score: dict | None, memo: str | None) -> dict[str, str]:
-    """의미 검수가 기준으로 삼은 평가구조, 점수, 메모의 지문. 초안이 그대로여도 이것이 바뀌면 다시 검수한다."""
+def review_basis(profile: dict | None, score: dict | None, memo: str | None,
+                 answer: str | None = None) -> dict[str, str]:
+    """의미 검수가 견준 평가구조, 점수, 메모, 답안의 지문. 초안이 그대로여도 이것이 바뀌면 다시 검수한다.
+
+    answer가 None이면 답안을 읽지 못한 것이므로 지문을 남기지 않는다.
+    """
     import hashlib
     parts = {"평가구조": (profile or {}).get("평가구조"), "점수": score, "메모": memo}
+    if answer is not None:
+        parts["답안"] = answer
     return {name: hashlib.sha256(json.dumps(value or None, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
             for name, value in parts.items()}
 
@@ -506,6 +515,23 @@ def validate_review_freshness(student: dict, required: bool) -> list[tuple[str, 
     if stamp != review_fingerprint(student):
         return [("FAIL", "SEMANTIC_REVIEW_STALE",
                  "의미 검수 뒤에 세특이나 짝이 바뀌었습니다. 이 학생만 다시 검수하세요")]
+    return []
+
+
+def validate_crosscheck(student: dict, risks: list[str], has_material: bool,
+                        found: list[tuple[str, str, str]]) -> list[tuple[str, str, str]]:
+    """답안이나 메모가 있는 학생은 위험 신호가 없어도 원문 대조를 거쳤는지 본다.
+
+    found는 같은 학생에게서 이미 나온 문제다. 의미 검수가 빠졌다고 알렸으면 되풀이하지 않는다.
+    """
+    if any(code.startswith("SEMANTIC_REVIEW") for _level, code, _message in found):
+        return []
+    if risks and student.get("의미검수범위") == CROSSCHECK_SCOPE:
+        return [("FAIL", "SEMANTIC_REVIEW_MISSING",
+                 f"원문 대조만 했습니다. 자세한 의미 검수가 필요합니다({', '.join(risks)})")]
+    if has_material and student.get("의미검수지문") is None:
+        return [("FAIL", "CROSSCHECK_MISSING",
+                 "답안과 뜻이 맞는지 대조하지 않았습니다. manage_run.py prepare-review로 대조할 묶음을 만드세요")]
     return []
 
 
@@ -942,10 +968,14 @@ def verify_token_drafts(drafts: dict, profile: dict,
             )
             issues += validate_review_freshness(
                 student, required=bool(risks) or student.get("의미검수대상") is True)
-            basis = review_basis(profile, (scores or {}).get(token), (memos or {}).get(token))
+            basis = review_basis(profile, (scores or {}).get(token), (memos or {}).get(token),
+                                 answer=None if sources is None else sources.get(token, ""))
             issues += validate_review_basis(student, {
                 name: mark for name, mark in basis.items()
-                if name == "평가구조" or (scores if name == "점수" else memos) is not None})
+                if name in ("평가구조", "답안") or (scores if name == "점수" else memos) is not None})
+            if require_semantic_review:
+                issues += validate_crosscheck(
+                    student, risks, bool((sources or {}).get(token) or (memos or {}).get(token)), issues)
             if risks and not student.get("의미검수") and not require_semantic_review:
                 issues.append(("WARN", "REVIEW_NEEDED", f"의미 검수 필요: {', '.join(risks)}"))
             issues += validate_evaluation_contract(student, profile)

@@ -124,7 +124,7 @@ python scripts/manage_run.py merge --state "<작업>/세특작성상태.json" --
 python scripts/manage_run.py quality --drafts "<작업>/토큰초안_전체.json"
 ```
 
-병합 결과는 늘 `{"classes": [{"name", "class_id", "students"}]}` 모양이다. 이어서 아래의 검증, 의미 검수, 실명 저장을 차례로 한다.
+병합 결과는 늘 `{"classes": [{"name", "class_id", "students"}]}` 모양이다. 이어서 아래의 검증, 원문 대조와 의미 검수, 실명 저장을 차례로 한다.
 
 ## 토큰 초안 검증과 실명 저장
 
@@ -132,7 +132,7 @@ python scripts/manage_run.py quality --drafts "<작업>/토큰초안_전체.json
 python scripts/verify_seteuk.py "<작업>/토큰초안_전체.json" --profile "<작업>/활동프로파일.json" --sources "<작업>/토큰본.json" --memos "<작업>/관찰메모.json"
 ```
 
-`--memos`는 관찰메모를 쓰는 활동에서만 붙인다. FAIL을 고친 뒤 `REVIEW_NEEDED`가 붙은 학생을 의미 검수한다.
+`--memos`는 관찰메모를 쓰는 활동에서만 붙인다. FAIL을 고친 뒤 전원을 검수한다. `REVIEW_NEEDED`가 붙은 학생은 자세한 의미 검수, 나머지는 원문 대조다.
 
 | 코드 | 뜻 |
 |---|---|
@@ -140,13 +140,28 @@ python scripts/verify_seteuk.py "<작업>/토큰초안_전체.json" --profile "<
 | `PAIR_TOO_SHORT` FAIL | 구절이 네 글자보다 짧음 |
 | `UNPAIRED_SENTENCE` FAIL | 짝도 `짝없음`도 걸리지 않은 문장. 답안과 메모가 모두 없는 예외 학생만 WARN |
 | `PAIR_SOURCE_UNCHECKED` WARN | 채점표처럼 원문을 대조할 수 없는 출처 |
-| `REVIEW_NEEDED` WARN | 의미 검수가 필요한 학생. 결과가 없으면 저장이 막힘 |
-| `SEMANTIC_REVIEW_STALE` FAIL | 의미 검수 뒤에 세특, 짝, 평가구조, 점수, 메모 가운데 하나가 바뀜 |
+| `REVIEW_NEEDED` WARN | 자세한 의미 검수가 필요한 학생. 결과가 없으면 저장이 막힘 |
+| `CROSSCHECK_MISSING` FAIL | 원문 대조를 하지 않은 학생 |
+| `SEMANTIC_REVIEW_STALE` FAIL | 검수 뒤에 세특, 짝, 답안, 평가구조, 점수, 메모 가운데 하나가 바뀜 |
 | `RESTRICTED_TERM` WARN | 기재가 제한될 수 있는 말. 고칠지는 교사가 정함 |
 
 ### 의미 검수
 
-검수할 학생의 세특·짝·`짝없음`과 답안·평가 자료를 [루브릭](../wiki/루브릭.md)에 비추어 보고, 모든 짝과 `짝없음`의 `id`마다 결과를 하나씩 적어 `의미검수결과-01.json`으로 저장한다. `verdict`는 `PASS`나 `REVIEW`이고, `REVIEW`에는 루브릭의 `code`와 짧은 `reason`을 적는다.
+```powershell
+python scripts/manage_run.py prepare-review --drafts "<작업>/토큰초안_전체.json"
+```
+
+아직 검수하지 않은 학생을 `의미검수묶음-대조-01.json`(원문 대조, 10명씩)과 `의미검수묶음-자세히-01.json`(자세한 의미 검수, 5명씩)으로 나눈다. 신호가 없어도 자세히 볼 학생은 `--detail S-3F7A`를 반복해 더한다. 묶음 하나에 답안, 평가 자료, 초안, 할 일, 출력 모양이 모두 들어 있다. 검수하는 쪽은 그 파일만 읽고, `자세히`일 때만 [루브릭](../wiki/루브릭.md)을 더 읽는다. 묶음마다 결과를 `의미검수결과-01.json`처럼 번호를 달리해 저장한다.
+
+원문 대조는 어긋난 구절만 적는다. 이상이 없으면 `어긋남`을 빈 배열로 두되 학생은 빠뜨리지 않는다. `code`는 `SOURCE_MISMATCH`(뜻이 다름), `NO_EVIDENCE`(답안에 없음), `ATTRIBUTION_ERROR`(다른 사람이 한 일)만 쓴다.
+
+```json
+{"students": [{"토큰": "S-9C21", "어긋남": []}, {"토큰": "S-B0E4", "어긋남": [
+  {"pair_id": "P02", "code": "SOURCE_MISMATCH", "reason": "답안은 소극적이라고 했으나 적극적이라고 씀"}
+]}]}
+```
+
+자세한 의미 검수는 모든 짝과 `짝없음`의 `id`마다 결과를 하나씩 적는다. `verdict`는 `PASS`나 `REVIEW`이고, `REVIEW`에는 루브릭의 `code`와 짧은 `reason`을 적는다.
 
 ```json
 {"students": [{"토큰": "S-3F7A", "의미검수": [
@@ -160,7 +175,7 @@ python scripts/manage_run.py merge-review --drafts "<작업>/토큰초안_전체
 python scripts/verify_seteuk.py "<작업>/토큰초안_검수.json" --profile "<작업>/활동프로파일.json" --sources "<작업>/토큰본.json" --memos "<작업>/관찰메모.json" --require-semantic-review
 ```
 
-결과 파일이 여럿이면 `--review`를 반복한다. 검수할 학생이 없어도 `{"students": []}`를 합쳐 `토큰초안_검수.json`을 만든다. 합칠 때 검수한 내용의 지문이 남으므로, 그 뒤에 세특이나 짝을 고치거나 평가구조·점수·메모가 바뀌면 `SEMANTIC_REVIEW_STALE`로 막힌다. 해당 학생만 다시 검수해 합친다.
+결과 파일이 여럿이면 `--review`를 반복한다. 응답의 `remaining`은 아직 검수하지 않은 인원이며 0이어야 저장된다. 합칠 때 검수한 내용의 지문이 남으므로, 그 뒤에 세특이나 짝을 고치거나 답안·평가구조·점수·메모가 바뀌면 `SEMANTIC_REVIEW_STALE`로 막힌다. 고친 초안(`토큰초안_검수.json`)으로 `prepare-review`를 다시 실행하면 바뀐 학생만 담긴다. 그 결과만 새 파일로 저장해 `--drafts`와 `--out`에 모두 `토큰초안_검수.json`을 주고 합친다.
 
 ### 실명 저장
 

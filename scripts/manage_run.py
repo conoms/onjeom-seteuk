@@ -328,7 +328,13 @@ ERROR_MESSAGES = {
     "REVIEW_FILE_UNMANAGED": "의미 검수 결과는 작업파일 폴더에 '의미검수'로 시작하는 이름으로 저장하세요.",
     "REVIEW_TOKEN_UNKNOWN": "초안에 없는 토큰의 검수 결과가 있습니다.",
     "REVIEW_TOKEN_DUPLICATE": "같은 학생의 검수 결과가 두 번 들어 있습니다.",
-    "REVIEW_RESULT_INVALID": "검수 결과마다 토큰과 의미검수 배열이 있어야 합니다.",
+    "REVIEW_RESULT_INVALID": "검수 결과마다 토큰과 함께 어긋남 배열(원문 대조)이나 의미검수 배열(자세히)이 있어야 합니다.",
+    "REVIEW_SOURCES_MISSING": "초안과 같은 폴더에 토큰본.json이 없어 답안과 대조할 수 없습니다.",
+    "REVIEW_PAIR_ID_MISSING": "id가 없는 짝이나 짝없음이 있습니다. 초안에 id를 붙인 뒤 다시 실행하세요.",
+    "REVIEW_PAIR_UNKNOWN": "어긋남에 적은 pair_id가 초안의 짝이나 짝없음에 없습니다.",
+    "REVIEW_CODE_NOT_ALLOWED": "원문 대조의 code는 SOURCE_MISMATCH, NO_EVIDENCE, ATTRIBUTION_ERROR만 쓸 수 있습니다.",
+    "REVIEW_DETAIL_REQUIRED": "위험 신호가 있는 학생은 원문 대조만으로 넘길 수 없습니다. '자세히' 묶음의 형식으로 검수하세요.",
+    "REVIEW_PACKET_CHANGED": "검수 묶음을 만든 뒤 세특이나 짝이 바뀌었습니다. prepare-review부터 다시 실행하세요.",
     "RETRY_LIMIT_REACHED": "이 묶음은 이미 한 번 다시 시도했습니다. 멈추고 교사에게 알리세요. "
                            "교사가 다시 해 보자고 하면 새 결과를 save로 저장할 수 있습니다.",
 }
@@ -629,20 +635,175 @@ def merge(args) -> dict:
     return {"ok": True, "students": len(source_records), "classes": len(classes), "file": out_path.name}
 
 
+REVIEW_PACKETS = "의미검수묶음-*.json"
+REVIEW_GUIDES = {
+    "대조": {
+        "students": 10,
+        "할일": [
+            "학생마다 세특을 답안, 메모와 나란히 읽고 뜻이 같은지만 본다",
+            "뜻이 뒤집히거나 부풀려졌으면 SOURCE_MISMATCH, 답안과 메모에 없는 내용이면 NO_EVIDENCE, "
+            "다른 사람이 한 일을 이 학생이 한 것으로 썼으면 ATTRIBUTION_ERROR로 적는다",
+            "말만 바꾸어 옮긴 것, 문체, 구성, 평가 표현의 수위는 지적하지 않는다",
+            "어긋난 구절이 속한 짝이나 짝없음의 id를 pair_id에 적고, 없으면 어긋남을 빈 배열로 둔다",
+            "모든 학생을 빠짐없이 적고 세특은 고치지 않는다",
+        ],
+        "output_format": {"students": [
+            {"토큰": "S-0000", "어긋남": []},
+            {"토큰": "S-0001", "어긋남": [
+                {"pair_id": "P01", "code": "SOURCE_MISMATCH", "reason": "답안은 소극적이라고 했으나 적극적이라고 씀"}]},
+        ]},
+    },
+    "자세히": {
+        "students": 5,
+        "할일": [
+            "wiki/루브릭.md의 기준으로 모든 짝과 짝없음을 하나씩 판정한다",
+            "검수이유에 적힌 표현을 먼저 본다",
+            "모든 id에 PASS나 REVIEW를 하나씩 적고, REVIEW에는 루브릭의 code와 짧은 reason을 적는다",
+            "모든 학생을 빠짐없이 적고 세특은 고치지 않는다",
+        ],
+        "output_format": {"students": [{"토큰": "S-0000", "의미검수": [
+            {"pair_id": "P01", "verdict": "PASS", "code": None, "reason": None},
+            {"pair_id": "N01", "verdict": "REVIEW", "code": "NO_EVIDENCE", "reason": "답안에서 근거를 찾지 못함"},
+        ]}]},
+    },
+}
+
+
+class ReviewSources:
+    """의미 검수가 초안과 견주는 자료. 초안과 같은 폴더에서 읽는다."""
+
+    def __init__(self, work: Path):
+        from verify_seteuk import _texts_by_token, load_scores
+
+        def read(name, loader):
+            return loader(work / name) if (work / name).is_file() else None
+
+        self.profile = read("활동프로파일.json", load_json) or {}
+        self.answers = read("토큰본.json", lambda path: _texts_by_token(path, ("제목", "본문")))
+        self.memos = read("관찰메모.json", lambda path: _texts_by_token(path, ("메모",)))
+        self.scores = read("점수.json", load_scores)
+
+    def has_material(self, token: str) -> bool:
+        return bool((self.answers or {}).get(token) or (self.memos or {}).get(token))
+
+    def basis(self, token: str) -> dict[str, str]:
+        from verify_seteuk import review_basis
+        return review_basis(self.profile, (self.scores or {}).get(token), (self.memos or {}).get(token),
+                            answer=None if self.answers is None else self.answers.get(token, ""))
+
+    def detail_reasons(self, token: str, student: dict) -> list[str]:
+        """원문 대조로는 모자라 자세히 봐야 하는 이유. 없으면 빈 목록이다."""
+        from verify_seteuk import review_risks
+        reasons = review_risks(
+            student, self.profile, answer=None if self.answers is None else self.answers.get(token, ""),
+            memo=(self.memos or {}).get(token), score=(self.scores or {}).get(token),
+            evaluation_known=self.scores is not None or self.memos is not None)
+        return reasons or (["작성할 때 검수 대상으로 표시함"] if student.get("의미검수대상") is True else [])
+
+    def pending(self, token: str, student: dict) -> bool:
+        """아직 검수하지 않았거나, 검수한 뒤에 초안이나 자료가 바뀌었는지 본다."""
+        from verify_seteuk import review_fingerprint, validate_review_basis
+        if not self.has_material(token) and not self.detail_reasons(token, student):
+            return False
+        return (student.get("의미검수지문") != review_fingerprint(student)
+                or bool(validate_review_basis(student, self.basis(token))))
+
+
+def prepare_review(args) -> dict:
+    """아직 검수하지 않은 학생을 원문 대조와 자세한 의미 검수로 나누어 묶음 파일을 만든다.
+
+    검수하는 쪽은 묶음 파일 하나만 읽으면 된다. 다시 실행하면 앞서 만든 묶음을 지우고
+    남은 학생과 검수 뒤에 바뀐 학생만 담는다.
+    """
+    drafts_path = Path(args.drafts).resolve()
+    work = drafts_path.parent
+    verify_managed_artifact_path(drafts_path, drafts_path, "토큰초안", "FINAL_ARTIFACT_PATH_UNMANAGED")
+    sources = ReviewSources(work)
+    if sources.answers is None:
+        raise RunStateError("REVIEW_SOURCES_MISSING")
+    students = {record_token(record): record for record in records_from(load_json(drafts_path))}
+    if set(args.detail or ()) - set(students):
+        raise RunStateError("REVIEW_TOKEN_UNKNOWN")
+
+    evaluated, _files, _missing = attach_evaluation([{"토큰": token} for token in students], work)
+    evaluation = {record_token(item): item for item in evaluated}
+    notes: dict[str, dict] = {}
+    for page in records_from(load_json(work / "토큰본.json")):
+        for key in ("신뢰도", "판독주의"):
+            if page.get(key):  # 답안이 여러 장이면 장마다 적힌 것을 모두 모은다
+                notes.setdefault(record_token(page), {}).setdefault(key, []).append(page[key])
+    waiting: dict[str, list[dict]] = {kind: [] for kind in REVIEW_GUIDES}
+    for token, student in students.items():
+        picked = token in (args.detail or ())
+        if not picked and not sources.pending(token, student):
+            continue
+        marks = [*(student.get("짝") or []), *(student.get("짝없음") or [])]
+        if not all(isinstance(mark, dict) and mark.get("id") for mark in marks):
+            raise RunStateError("REVIEW_PAIR_ID_MISSING")
+        reasons = sources.detail_reasons(token, student) or (["교사나 에이전트가 고른 학생"] if picked else [])
+        item = {**evaluation[token], "답안": sources.answers.get(token, "")}
+        item.update(notes.get(token, {}))
+        if reasons:
+            item["검수이유"] = reasons
+        item.update({key: student[key] for key in ("세특", "짝", "짝없음") if key in student})
+        waiting["자세히" if reasons else "대조"].append(item)
+
+    for old in work.glob(REVIEW_PACKETS):
+        old.unlink()
+    contract = work / "생성계약.json"
+    files = []
+    for kind, items in waiting.items():
+        guide = REVIEW_GUIDES[kind]
+        packets: list[list[dict]] = []
+        size = 0
+        for item in items:
+            length = len(item["답안"]) + len(str(item.get("메모") or "")) + len(str(item.get("세특") or ""))
+            if not packets or len(packets[-1]) >= guide["students"] or size + length > args.max_chars:
+                packets.append([])
+                size = 0
+            packets[-1].append(item)
+            size += length
+        for number, members in enumerate(packets, start=1):
+            packet = {"검수": kind, "할일": guide["할일"], "output_format": guide["output_format"]}
+            if kind == "자세히":
+                packet["평가구조"] = sources.profile.get("평가구조")
+                packet["contract"] = load_json(contract) if contract.is_file() else None
+            path = work / f"의미검수묶음-{kind}-{number:02d}.json"
+            atomic_write_json(path, {**packet, "students": members})
+            files.append(path.name)
+    return {"ok": True, "students": len(students), "crosscheck": len(waiting["대조"]),
+            "detail": len(waiting["자세히"]), "packets": files}
+
+
+def _crosscheck_results(student: dict, record: dict) -> list[dict]:
+    """원문 대조에서 어긋났다고 적은 짝만 REVIEW로, 나머지는 PASS로 편다."""
+    from verify_seteuk import CROSSCHECK_CODES, _structured_review_targets
+    results = {str(target.get("id")): {"pair_id": target.get("id"), "verdict": "PASS", "code": None, "reason": None}
+               for target in _structured_review_targets(student)}
+    for item in record["어긋남"]:
+        pair_id = str(item.get("pair_id")) if isinstance(item, dict) else ""
+        if pair_id not in results:
+            raise RunStateError("REVIEW_PAIR_UNKNOWN")
+        if item.get("code") not in CROSSCHECK_CODES:
+            raise RunStateError("REVIEW_CODE_NOT_ALLOWED")
+        results[pair_id].update(verdict="REVIEW", code=item["code"], reason=item.get("reason"))
+    return list(results.values())
+
+
 def merge_review(args) -> dict:
-    """의미 검수 결과를 토큰 초안에 합치고, 검수한 내용의 지문을 남긴다.
+    """원문 대조와 의미 검수 결과를 토큰 초안에 합치고, 검수한 내용의 지문을 남긴다.
 
     지문이 있어야 검수 뒤에 세특이나 짝이 바뀐 학생을 가려낼 수 있다.
     """
-    from verify_seteuk import _texts_by_token, load_scores, review_basis, review_fingerprint
+    from verify_seteuk import CROSSCHECK_SCOPE, review_fingerprint
     drafts_path, out_path = Path(args.drafts).resolve(), Path(args.out).resolve()
     verify_managed_artifact_path(out_path, drafts_path, "토큰초안", "FINAL_ARTIFACT_PATH_UNMANAGED")
     drafts = load_json(drafts_path)
     students = {record_token(record): record for record in records_from(drafts)}
     work = drafts_path.parent
-    profile = load_json(work / "활동프로파일.json") if (work / "활동프로파일.json").is_file() else {}
-    scores = load_scores(work / "점수.json") if (work / "점수.json").is_file() else {}
-    memos = _texts_by_token(work / "관찰메모.json", ("메모",)) if (work / "관찰메모.json").is_file() else {}
+    sources = ReviewSources(work)
+    shown = {record_token(item): review_fingerprint(item)
+             for path in work.glob(REVIEW_PACKETS) for item in records_from(load_json(path))}
     done = set()
     for name in args.review:
         path = Path(name).resolve()
@@ -653,16 +814,25 @@ def merge_review(args) -> dict:
                 raise RunStateError("REVIEW_TOKEN_UNKNOWN")
             if token in done:
                 raise RunStateError("REVIEW_TOKEN_DUPLICATE")
-            if not isinstance(record.get("의미검수"), list):
+            student = students[token]
+            stamp = review_fingerprint(student)
+            if shown.get(token, stamp) != stamp:
+                raise RunStateError("REVIEW_PACKET_CHANGED")
+            if isinstance(record.get("의미검수"), list):
+                student["의미검수"], student["의미검수범위"] = record["의미검수"], "자세히"
+            elif not isinstance(record.get("어긋남"), list):
                 raise RunStateError("REVIEW_RESULT_INVALID")
+            elif sources.detail_reasons(token, student):
+                raise RunStateError("REVIEW_DETAIL_REQUIRED")
+            else:
+                student["의미검수"], student["의미검수범위"] = _crosscheck_results(student, record), CROSSCHECK_SCOPE
             done.add(token)
-            students[token]["의미검수"] = record["의미검수"]
-            students[token]["의미검수지문"] = review_fingerprint(students[token])
-            students[token]["의미검수기준"] = review_basis(profile, scores.get(token), memos.get(token))
+            student["의미검수지문"], student["의미검수기준"] = stamp, sources.basis(token)
     atomic_write_json(out_path, drafts)
     verdicts = Counter(str(item.get("verdict")) for token in done
                        for item in students[token]["의미검수"] if isinstance(item, dict))
     return {"ok": True, "students": len(students), "reviewed": len(done),
+            "remaining": sum(sources.pending(token, student) for token, student in students.items()),
             "pass": verdicts["PASS"], "review": verdicts["REVIEW"], "file": out_path.name}
 
 
@@ -839,7 +1009,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--state", required=True)
     command.add_argument("--out", required=True)
     command.set_defaults(handler=merge)
-    command = subparsers.add_parser("merge-review", help="의미 검수 결과를 토큰 초안에 합친다")
+    command = subparsers.add_parser("prepare-review", help="아직 검수하지 않은 학생을 원문 대조·의미 검수 묶음으로 만든다")
+    command.add_argument("--drafts", required=True)
+    command.add_argument("--detail", action="append", metavar="토큰", help="신호가 없어도 자세히 볼 학생. 여러 번 쓸 수 있다")
+    command.add_argument("--max-chars", type=int, default=24000)
+    command.set_defaults(handler=prepare_review)
+    command = subparsers.add_parser("merge-review", help="원문 대조와 의미 검수 결과를 토큰 초안에 합친다")
     command.add_argument("--drafts", required=True)
     command.add_argument("--review", action="append", required=True, help="의미검수 결과 JSON. 여러 번 쓸 수 있다")
     command.add_argument("--out", required=True)

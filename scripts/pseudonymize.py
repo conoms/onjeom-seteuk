@@ -2168,10 +2168,10 @@ def _evidence_failures(draft: dict, work: Path) -> tuple[dict[str, int], bool]:
 
     반환은 (코드별 FAIL 건수, 토큰본이 있어 원문까지 대조했는지)다. 검증 명령을
     건너뛰거나 --sources를 빠뜨려도 근거 없는 문장이 실명 초안이 되지 않게 한다.
-    의미 검수가 필요한 학생은 검수 결과가 있고 그 뒤에 바뀌지 않았는지도 본다.
+    모든 학생이 원문 대조나 의미 검수를 거쳤고 그 뒤에 바뀌지 않았는지도 본다.
     """
-    from verify_seteuk import (_texts_by_token, load_scores, review_basis, review_risks, validate_pair_coverage,
-                               validate_pair_spans, validate_review_basis, validate_review_freshness,
+    from verify_seteuk import (_texts_by_token, load_scores, review_basis, review_risks, validate_crosscheck,
+                               validate_pair_coverage, validate_pair_spans, validate_review_basis, validate_review_freshness,
                                validate_semantic_review)
 
     answers, memos = work / "토큰본.json", work / "관찰메모.json"
@@ -2196,9 +2196,12 @@ def _evidence_failures(draft: dict, work: Path) -> tuple[dict[str, int], bool]:
             needed = bool(risks) or student.get("의미검수대상") is True
             issues += validate_semantic_review(student, require_complete=needed, risks=risks)
             issues += validate_review_freshness(student, required=needed)
-            basis = review_basis(profile, (scores or {}).get(token), (memo_texts or {}).get(token))
-            known = {"평가구조": profile_path.is_file(), "점수": scores is not None, "메모": memo_texts is not None}
+            basis = review_basis(profile, (scores or {}).get(token), (memo_texts or {}).get(token),
+                                 answer=None if sources is None else sources.get(token, ""))
+            known = {"평가구조": profile_path.is_file(), "점수": scores is not None,
+                     "메모": memo_texts is not None, "답안": True}
             issues += validate_review_basis(student, {name: mark for name, mark in basis.items() if known[name]})
+            issues += validate_crosscheck(student, risks, has_material, issues)
             for level, code, _message in issues:
                 if level == "FAIL":
                     counts[code] = counts.get(code, 0) + 1
