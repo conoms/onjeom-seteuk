@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit|shell|shell_command|exec_command|apply_patch|view_image|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${PLUGIN_ROOT}/skills/seteuk-harness/scripts/pii_guard.cmd\" always",
+            "commandWindows": "cmd /d /c \"cd /d ${PLUGIN_ROOT}\\skills\\seteuk-harness\\scripts&&.\\pii_guard.cmd always\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

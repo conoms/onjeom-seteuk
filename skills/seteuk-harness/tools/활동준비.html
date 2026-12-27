@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="seteuk-token" content="__SETEUK_TOKEN__">
+  <title>세특 활동 준비</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="활동준비.css">
+  <script src="활동준비.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1>세특 활동 준비</h1>
+    <span class="note">이 컴퓨터에만 저장</span>
+    <button class="btn" type="button" id="rescan">다시 읽기</button>
+  </header>
+
+  <main id="work" class="work">
+    <section class="panel files" aria-labelledby="files-title">
+      <div class="cap">
+        <h2 id="files-title">자료 연결</h2>
+        <p id="states" class="states" aria-live="polite"></p>
+        <input class="field" type="search" id="source-filter" placeholder="파일 검색" aria-label="파일 검색" hidden>
+      </div>
+      <p id="scan-status" class="empty" role="status" hidden></p>
+      <ul id="source-list" class="rows"></ul>
+    </section>
+
+    <form id="prepare-form" class="panel form" novalidate aria-labelledby="form-title">
+      <h2 id="form-title">작성 기준</h2>
+      <label><span>활동명</span><input class="field" name="activity_name"></label>
+      <div class="pair">
+        <label><span>목표 바이트</span><input class="field" name="target_bytes" type="number" min="1" inputmode="numeric"></label>
+        <label><span>최대 바이트</span><input class="field" name="max_bytes" type="number" min="1" inputmode="numeric"></label>
+      </div>
+      <label class="check"><input name="evaluation_complete" type="checkbox"><span>교사 평가 완료</span></label>
+      <details class="date">
+        <summary>확인일 변경</summary>
+        <input class="field" name="evaluation_date_override" type="date" aria-label="교사 평가 확인일">
+      </details>
+      <p id="form-status" class="status" role="alert"></p>
+      <button type="submit" class="btn main" id="finish">준비 완료</button>
+    </form>
+  </main>
+
+  <main id="result" class="result" hidden tabindex="-1">
+    <h1>준비 완료</h1>
+    <p>대화창으로 돌아가세요.</p>
+    <ul id="result-issues" class="issues" hidden></ul>
+    <table>
+      <thead><tr><th scope="col">반</th><th scope="col">학생</th><th scope="col">답안</th><th scope="col">미제출 추정</th></tr></thead>
+      <tbody id="class-summary"></tbody>
+    </table>
+  </main>
+</body>
+</html>

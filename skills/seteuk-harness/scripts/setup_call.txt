@@ -1,0 +1,2 @@
+"command":"[^;|&<>$`]*scripts[\\/][\\/]*setup[.][cs][mh]d*[\\"]*[,}]
+"command":"& [^;|&<>$`]*scripts[\\/][\\/]*setup[.][cs][mh]d*[\\"]*[,}]

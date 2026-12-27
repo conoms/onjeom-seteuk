@@ -1,0 +1,624 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>개인정보 마스킹</title>
+<style>
+@font-face{font-family:"Wanted Sans Variable";font-weight:400 1000;font-display:swap;src:local("Wanted Sans Variable"),url(/fonts/WantedSans.woff2) format("woff2")}
+
+/* 검수 화면과 같은 색·글꼴·단추. 색은 주의 표시 하나뿐이다. */
+:root{
+  color-scheme:light;
+  --bg:#fff;--panel:#fff;--ink:#1a1a1a;--soft:#595959;
+  --line:#e6e6e6;--edge:#c4c4c4;--hover:#f2f2f2;
+  --key:#1b1b1a;--key-hover:#3a3a38;--on-key:#fff;--alert:#b03a12;
+  --sans:"Wanted Sans Variable","Wanted Sans",Pretendard,"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",sans-serif;
+  --r:6px;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:grid;grid-template-rows:52px minmax(0,1fr);background:var(--bg);color:var(--ink);
+  font:400 15px/1.55 var(--sans);font-variant-numeric:tabular-nums;word-break:keep-all;overflow-wrap:break-word}
+h1,h2,p,ul{margin:0;padding:0}
+h1,h2{font-size:15px;font-weight:700;text-wrap:balance}
+p,li{text-wrap:pretty}
+ul{list-style:none}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer;white-space:nowrap}
+button:disabled{cursor:default;opacity:.45}
+:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+
+.btn{min-height:40px;padding:0 15px;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel);font-weight:600;transition:background-color .14s ease-out}
+.btn:hover:not(:disabled){background:var(--hover)}
+.btn.main{background:var(--key);border-color:var(--key);color:var(--on-key)}
+.btn.main:hover:not(:disabled){background:var(--key-hover)}
+.field{width:100%;min-width:0;min-height:40px;padding:0 12px;border:1px solid var(--edge);border-radius:var(--r);background:var(--panel)}
+.field::placeholder{color:var(--soft);opacity:1}
+.panel{border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+
+.top{display:flex;align-items:center;gap:10px;padding:0 16px 0 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.top .note{margin-right:auto;color:var(--soft);font-size:14px}
+.top .btn{min-height:36px}
+
+
+.choice{display:flex;gap:2px;padding:3px;border-radius:8px;background:var(--hover)}
+.choice button{min-height:34px;padding:0 12px;border:0;border-radius:5px;background:transparent;color:var(--soft);font-size:14px;font-weight:600}
+.choice button:hover{color:var(--ink)}
+.choice button.on{background:var(--panel);color:var(--ink)}
+.btn.small{min-height:34px;padding:0 10px;font-size:14px}
+.btn.text{border-color:transparent;background:transparent;color:var(--soft)}
+.btn.text:hover{background:var(--hover);color:var(--ink)}
+select.field{width:auto;max-width:220px}
+input[type=checkbox]{width:18px;height:18px;margin:0;accent-color:var(--key)}
+body{grid-template-rows:52px minmax(0,1fr) auto}
+.top .choice{margin:0 auto}
+.top .note{margin-right:0}
+
+.view{display:flex;flex-direction:column;gap:12px;min-height:0;padding:14px 16px 0}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px}
+.bar label{display:flex;align-items:center;gap:8px}
+.bar .end{margin-left:auto}
+.bar .field{min-height:38px}
+.bar input[type=number]{width:64px;text-align:center}
+.bar #form-name{width:180px}
+.turn{display:flex;align-items:center;gap:6px}
+.halves{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.halves>section{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.halves h2{padding:12px 16px;font-size:15px}
+.halves .scrolls{border-top:1px solid var(--line)}
+.scrolls{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--edge) transparent}
+.canvas{position:relative;touch-action:none;cursor:crosshair;user-select:none;min-height:160px}
+.canvas img{display:block;width:100%;pointer-events:none}
+.box{position:absolute;border:2px solid var(--ink);background:rgba(255,221,85,.35)}
+.box.name{background:rgba(27,27,26,.6)}
+.box b{position:absolute;left:0;top:0;padding:1px 7px;background:var(--key);color:var(--on-key);font-size:13px;white-space:nowrap}
+.box button{position:absolute;right:0;top:0;min-height:28px;width:28px;padding:0;line-height:1;border:0;background:var(--panel);font-weight:700}
+#result{display:block;width:100%}
+
+.issues{display:grid;gap:2px;color:var(--soft)}
+.issues:empty{display:none}
+.issues li{display:flex;align-items:center;gap:10px}
+.issues .stop span{color:var(--alert);font-weight:600}
+.assign{flex:1;min-height:0;display:grid;grid-template-columns:280px minmax(0,1fr);gap:16px}
+.stu{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;padding:5px 8px 5px 14px;border-top:1px solid var(--line)}
+.stu:first-child{border-top:0}
+.stu .who{min-height:34px;padding:0;border:0;background:none;text-align:left;font-weight:500;overflow:hidden;text-overflow:ellipsis}
+.stu .who:hover{text-decoration:underline;text-underline-offset:3px}
+.stu.zero .who{color:var(--soft);font-weight:400}
+.stu .count{display:flex;align-items:center}
+.stu .count button{min-height:34px;width:34px;padding:0;border:0;border-radius:var(--r);background:transparent;font-size:17px}
+.stu .count button:hover:not(:disabled){background:var(--hover)}
+.stu .count span{min-width:46px;text-align:center;font-size:14px}
+.pages{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:14px;align-content:start;padding-bottom:16px}
+.page{padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.page.none{border-color:var(--alert)}
+.page.out{background:transparent}
+.page.out img{opacity:.35}
+.page .cap{display:flex;gap:8px;margin-bottom:6px;color:var(--soft);font-size:14px}
+.page .cap b{color:var(--ink)}
+.page .cap .seen{margin-left:auto}
+.page img{display:block;width:100%}
+.page .crop{height:64px;object-fit:contain;object-position:left center}
+.page .thumb{height:200px;margin-top:8px;object-fit:contain;cursor:zoom-in}
+.page .foot{display:flex;gap:6px;margin-top:8px}
+.page select{flex:1;min-width:0;min-height:36px;padding:0 8px}
+
+.deck{display:flex;align-items:center;gap:14px;min-height:64px;padding:8px 16px}
+.deck p{color:var(--soft)}
+.deck #message{flex:1;text-align:right;color:var(--alert);font-weight:600}
+.pending{position:fixed;z-index:50;right:16px;bottom:80px;width:min(440px,calc(100% - 32px));max-height:64vh;display:flex;flex-direction:column;padding:18px 20px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
+.pending ol{flex:1;overflow:auto;margin:10px 0 14px;padding:0;list-style:none}
+.pending li{display:grid;grid-template-columns:52px 1fr 20px 1fr;gap:6px;padding:6px 0;border-top:1px solid var(--line)}
+.pending .row{display:flex;gap:8px}
+dialog{width:min(1000px,94vw);max-height:92vh;padding:14px;border:1px solid var(--edge);border-radius:10px;background:var(--panel)}
+dialog .btn{display:block;margin:0 0 10px auto}
+dialog img{width:100%;display:block}
+dialog::backdrop{background:rgb(0 0 0/.4)}
+.done{width:min(560px,calc(100% - 32px));margin:12vh auto 0}
+.done h1{font-size:22px;letter-spacing:-.02em}
+.done p{margin-top:6px;font-size:17px}
+@media (max-width:1000px){
+  body{display:block;height:auto}
+  .top{flex-wrap:wrap;height:auto;padding:8px 12px}
+  .top .note{display:none}
+  .top .choice{order:9;margin:0;width:100%}
+  .top .choice button{flex:1;min-height:44px}
+  #cancel{margin-left:auto}
+  .halves,.assign{grid-template-columns:minmax(0,1fr)}
+  .scrolls{overflow:visible}
+  .students.scrolls{max-height:240px;overflow:auto}
+  .deck{position:sticky;bottom:0;background:var(--bg);border-top:1px solid var(--line)}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>답안지 개인정보 마스킹</h1>
+  <div class="choice" id="views">
+    <button type="button" data-view="form" class="on">마스킹 영역</button>
+    <button type="button" data-view="assign">학생 배정</button>
+  </div>
+  <span class="note">학생 실명 포함, 화면 공유 주의</span>
+  <button type="button" class="btn" id="cancel">취소</button>
+</header>
+
+<main class="view" id="view-form">
+  <div class="bar">
+    <div class="choice" id="sides" hidden>
+      <button type="button" data-side="첫쪽" class="on">첫 쪽</button>
+      <button type="button" data-side="다음쪽">둘째 쪽부터</button>
+    </div>
+    <div class="choice">
+      <button type="button" data-tool="이름" class="on">이름·학번 칸</button>
+      <button type="button" data-tool="답안">답안 칸</button>
+    </div>
+    <button type="button" class="btn text small" id="boxes-clear">모두 지우기</button>
+    <label><input type="checkbox" id="two-sides"> 둘째 쪽부터 다른 양식</label>
+    <span class="turn end">
+      <select class="field" id="saved" aria-label="저장한 양식"></select>
+      <input class="field" type="text" id="form-name" maxlength="40" placeholder="양식 이름" aria-label="양식 이름">
+      <button type="button" class="btn" id="form-save">양식 저장</button>
+    </span>
+  </div>
+  <div class="halves">
+    <section class="panel" aria-labelledby="h-origin">
+      <h2 id="h-origin">원본: 드래그해 영역 지정</h2>
+      <div class="scrolls"><div class="canvas" id="canvas"><img id="sample" alt="스캔 원본 쪽"><div id="boxes"></div></div></div>
+    </section>
+    <section class="panel" aria-labelledby="h-result">
+      <h2 id="h-result">AI 전달 미리보기</h2>
+      <div class="scrolls"><img id="result" alt="마스킹한 결과"></div>
+    </section>
+  </div>
+</main>
+
+<main class="view" id="view-assign" hidden>
+  <div class="bar">
+    <div class="choice" id="classes" hidden></div>
+    <label>학생당 <input class="field" type="number" id="per" min="1" max="50" value="1"> 쪽</label>
+    <button type="button" class="btn" id="per-apply">자동 배정</button>
+  </div>
+  <ul class="issues" id="issues" aria-live="polite"></ul>
+  <div class="assign">
+    <div class="students panel scrolls" id="students" aria-label="학생별 쪽 수"></div>
+    <div class="pages scrolls" id="pages"></div>
+  </div>
+</main>
+
+<main class="done" id="done" hidden>
+  <h1>마스킹 완료</h1>
+  <p id="done-text"></p>
+</main>
+
+<aside class="pending" id="pending" role="dialog" aria-labelledby="pending-title" hidden>
+  <h2 id="pending-title"></h2>
+  <ol id="pending-list"></ol>
+  <div class="row">
+    <button type="button" class="btn main" id="pending-apply">변경 적용</button>
+    <button type="button" class="btn" id="pending-only">이 쪽만 변경</button>
+    <button type="button" class="btn text" id="pending-cancel">취소</button>
+  </div>
+</aside>
+
+<div class="deck" id="deck">
+  <span class="turn" id="turn">
+    <button type="button" class="btn small" id="sample-prev" aria-label="이전 쪽">이전</button>
+    <span id="sample-label"></span>
+    <button type="button" class="btn small" id="sample-next" aria-label="다음 쪽">다음</button>
+  </span>
+  <p id="message" role="alert"></p>
+  <p id="seen-count"></p>
+  <button type="button" class="btn main" id="commit"></button>
+</div>
+
+<dialog id="zoom"><button type="button" class="btn" id="zoom-close">닫기</button><img id="zoom-img" alt="크게 본 마스킹 결과"></dialog>
+
+<script>
+"use strict";
+const TOKEN = "__SETEUK_TOKEN__";
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const EMPTY = () => ({ 답안: [], 이름: [] });
+
+let classes = [];            // [{class_label, page_count, hints, students}]
+let plan = {};               // 반 → {pages:[{sid, out, rot}], want:{학번: 쪽 수}}
+let cls = "", side = "첫쪽", tool = "이름", sample = 0;
+let form = { 첫쪽: EMPTY(), 다음쪽: null }, saved = {}, pending = null;
+let view = "form";
+const seen = {};             // 반 → 쪽마다 눈으로 본 상태의 서명
+
+const info = () => classes.find(c => c.class_label === cls);
+const cur = () => plan[cls];
+const nameOf = (sid, c = info()) => {
+  const s = c.students.find(x => x.sid === sid);
+  return s ? `${s.sid} ${s.name}` : "미배정";
+};
+const labelOf = p => p.out ? "제외" : nameOf(p.sid);
+const countOf = (pages, sid) => pages.filter(p => !p.out && p.sid === sid).length;
+/** 그 학생의 몇째 쪽인지. 첫 쪽 양식과 다음 쪽 양식을 고르는 기준이다. */
+const orderOf = (pages, i) => pages[i].out || !pages[i].sid ? 1
+  : pages.slice(0, i + 1).filter(p => !p.out && p.sid === pages[i].sid).length;
+
+function url(kind, i, width, no) {
+  const q = new URLSearchParams({ token: TOKEN, cls, idx: i, rot: cur().pages[i].rot, w: width });
+  if (kind !== "page") { q.set("form", JSON.stringify(form)); q.set("no", no ?? orderOf(cur().pages, i)); }
+  return `/api/${kind}?${q}`;
+}
+async function post(path, body) {
+  const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Seteuk-Token": TOKEN },
+    body: JSON.stringify(body || {}) });
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.message || "처리하지 못했습니다.");
+  return out;
+}
+
+/* ── 확인한 쪽 ── */
+/** 영역·학생·회전 가운데 하나라도 바뀌면 서명이 달라져 다시 보아야 한다. */
+const signOf = (pages, i) => JSON.stringify([form, pages[i].sid, pages[i].rot, orderOf(pages, i)]);
+const isSeen = (c, i) => plan[c].pages[i].out || (seen[c] || [])[i] === signOf(plan[c].pages, i);
+function firstUnseen() {
+  for (const c of classes) {
+    const i = plan[c.class_label].pages.findIndex((_, k) => !isSeen(c.class_label, k));
+    if (i >= 0) return [c.class_label, i];
+  }
+  return null;
+}
+/* 마스킹 결과가 화면에 절반 넘게 0.6초 이상 보여야 확인한 쪽으로 센다. */
+const watcher = new IntersectionObserver(list => list.forEach(e => {
+  clearTimeout(e.target._wait);
+  if (e.isIntersecting) e.target._wait = setTimeout(function look() {
+    if (!e.target.isConnected || view !== "assign") return;
+    if (!e.target.complete || !e.target.naturalWidth) { e.target._wait = setTimeout(look, 300); return; }
+    const i = +e.target.dataset.zoom;
+    (seen[cls] ||= [])[i] = signOf(cur().pages, i);
+    const mark = $(`page-${i}`).querySelector(".seen");
+    if (mark) mark.textContent = "확인";
+    renderDeck();
+  }, 600);
+}), { threshold: .55 });
+function renderDeck() {
+  const all = classes.reduce((n, c) => n + c.page_count, 0);
+  const done = classes.reduce((n, c) => n + plan[c.class_label].pages.filter((_, i) => isSeen(c.class_label, i)).length, 0);
+  $("turn").hidden = view !== "form";
+  $("seen-count").hidden = view === "form";
+  $("seen-count").textContent = `확인 ${done} / ${all}쪽`;
+  $("commit").textContent = view === "form" ? "학생 배정" : done < all ? "안 본 쪽 보기" : "확정 및 저장";
+}
+function showView(next) {
+  view = next;
+  $("view-form").hidden = next !== "form";
+  $("view-assign").hidden = next !== "assign";
+  document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("on", b.dataset.view === next));
+  say("");
+  if (next === "assign") renderAssign(); else renderForm();
+  renderDeck();
+}
+function goPage(c, i) {
+  if (cls !== c) { cls = c; sample = 0; }
+  if (view !== "assign") showView("assign"); else renderAssign();
+  $(`page-${i}`).scrollIntoView({ block: "center" });
+}
+
+/* ── 배정 계산 ── */
+/** from쪽부터 start번째 학생으로 시작해 정한 쪽 수대로 차례로 나눈 새 배열. */
+function resequence(pages, students, want, from, start) {
+  const next = pages.map(p => ({ ...p }));
+  let s = start, used = 0;
+  for (let i = from; i < next.length; i++) {
+    if (next[i].out) continue;
+    while (s < students.length && used >= (want[students[s].sid] || 0)) { s++; used = 0; }
+    next[i].sid = s < students.length ? students[s].sid : null;
+    used++;
+  }
+  return next;
+}
+function firstPlan(c, per) {
+  const want = Object.fromEntries(c.students.map(s => [s.sid, per]));
+  const pages = Array.from({ length: c.page_count }, (_, i) => ({ sid: c.hints[i] || null, out: false, rot: 0 }));
+  if (c.hints.some(Boolean)) {
+    c.students.forEach(s => { want[s.sid] = countOf(pages, s.sid); });
+    return { pages, want };
+  }
+  return { pages: resequence(pages, c.students, want, 0, 0), want };
+}
+
+/** 바꾸기 전에 어느 쪽이 누구에게서 누구에게로 가는지 보여 준다. only는 '이 쪽만' 바꾼 결과. */
+function propose(title, next, want, only) {
+  const before = cur().pages;
+  const moved = next.map((p, i) => [i, labelOf(before[i]), labelOf(p)]).filter(([, a, b]) => a !== b);
+  if (!moved.length) { cur().want = want; pending = null; $("pending").hidden = true; renderAssign(); return; }
+  pending = { next, want, only };
+  $("pending-title").textContent = `${title} · ${moved.length}쪽 변경`;
+  $("pending-list").innerHTML = moved.map(([i, a, b]) =>
+    `<li><b>${i + 1}쪽</b><span>${esc(a)}</span><span>→</span><span>${esc(b)}</span></li>`).join("");
+  $("pending-only").hidden = !only;
+  $("pending").hidden = false;
+  $("pending-apply").focus();
+}
+function settle(pages, want) {
+  cur().pages = pages;
+  if (want) cur().want = want;
+  else info().students.forEach(s => { cur().want[s.sid] = countOf(pages, s.sid); });
+  pending = null;
+  $("pending").hidden = true;
+  renderAssign();
+}
+function changeCount(sid, delta) {
+  const { pages, want } = cur(), students = info().students;
+  const k = students.findIndex(s => s.sid === sid);
+  const count = Math.max(0, countOf(pages, sid) + delta);
+  const nextWant = { ...want, [sid]: count };
+  let from = pages.findIndex(p => !p.out && p.sid === sid);
+  if (from < 0) {
+    const earlier = new Set(students.slice(0, k).map(s => s.sid));
+    from = pages.reduce((at, p, i) => earlier.has(p.sid) && !p.out ? i + 1 : at, 0);
+  }
+  propose(`${nameOf(sid)} ${count}쪽`, resequence(pages, students, nextWant, from, k), nextWant);
+}
+function changePage(i, value) {
+  const { pages, want } = cur(), students = info().students;
+  const only = pages.map(p => ({ ...p }));
+  if (value === "out") {
+    only[i].out = true;
+    // 이 쪽을 빼면 뒤 쪽이 한 칸씩 당겨진다.
+    const k = students.findIndex(s => s.sid === pages[i].sid);
+    if (k < 0) return settle(only);
+    const from = pages.findIndex(p => !p.out && p.sid === pages[i].sid);
+    return propose(`${i + 1}쪽 제외`, resequence(only, students, want, from, k), want, only);
+  }
+  only[i].out = false;
+  only[i].sid = value || null;
+  if (!value) return settle(only);
+  const k = students.findIndex(s => s.sid === value);
+  const nextWant = { ...want, [value]: want[value] || 1 };
+  propose(`${i + 1}쪽부터 ${nameOf(value)}`, resequence(only, students, nextWant, i, k), nextWant, only);
+}
+
+/* ── 막는 문제와 살펴볼 것 ── */
+function formProblem() {
+  for (const key of ["첫쪽", "다음쪽"]) {
+    const s = form[key];
+    if (s && !s.답안.length && !s.이름.length)
+      return "이름·학번 칸이나 답안 칸을 지정하세요.";
+  }
+  return "";
+}
+function findIssues() {
+  const list = [];
+  const wrong = formProblem();
+  if (wrong) list.push({ stop: true, text: wrong, act: "영역 지정", go: () => showView("form") });
+  for (const c of classes) {
+    const { pages } = plan[c.class_label];
+    const head = classes.length > 1 ? `${c.class_label}: ` : "";
+    const see = i => () => goPage(c.class_label, i);
+    const none = pages.findIndex(p => !p.out && !p.sid);
+    if (none >= 0) {
+      const n = pages.filter(p => !p.out && !p.sid).length;
+      list.push({ stop: true, text: `${head}미배정 ${n}쪽`, act: "보기", go: see(none) });
+    }
+    const counts = c.students.map(s => countOf(pages, s.sid)).filter(Boolean);
+    const usual = counts.length ? [...counts].sort((a, b) =>
+      counts.filter(x => x === b).length - counts.filter(x => x === a).length)[0] : 0;
+    for (const s of c.students) {
+      const at = pages.flatMap((p, i) => !p.out && p.sid === s.sid ? [i] : []);
+      if (!at.length) continue;
+      const between = pages.slice(at[0], at.at(-1) + 1).some(p => !p.out && p.sid !== s.sid);
+      if (between) list.push({ text: `${head}${nameOf(s.sid, c)}: 떨어진 쪽 배정`, act: "보기", go: see(at.at(-1)) });
+      else if (at.length !== usual) list.push({ text: `${head}${nameOf(s.sid, c)}: ${at.length}쪽(대부분 ${usual}쪽)`, act: "보기", go: see(at[0]) });
+    }
+    const zero = c.students.filter(s => !countOf(pages, s.sid));
+    if (zero.length) list.push({ text: `${head}미제출 ${zero.length}명: ${zero.slice(0, 5).map(s => nameOf(s.sid, c)).join(", ")}${zero.length > 5 ? " 외" : ""}` });
+  }
+  return list;
+}
+
+/* ── 그리기 ── */
+function renderIssues() {
+  const list = findIssues();
+  $("issues").innerHTML = list.map((x, i) => `<li class="${x.stop ? "stop" : ""}"><span>${esc(x.text)}</span>${x.act ? `<button type="button" class="btn small" data-issue="${i}">${esc(x.act)}</button>` : ""}</li>`).join("");
+  $("issues").querySelectorAll("button").forEach(b => { b.onclick = list[b.dataset.issue].go; });
+}
+function renderAssign() {
+  const c = info(), { pages } = cur();
+  $("classes").hidden = classes.length < 2;
+  $("classes").innerHTML = classes.length < 2 ? "" : classes.map(x =>
+    `<button type="button" data-cls="${esc(x.class_label)}" class="${x.class_label === cls ? "on" : ""}">${esc(x.class_label)}</button>`).join("");
+  $("students").innerHTML = c.students.map(s => {
+    const n = countOf(pages, s.sid), who = esc(`${s.sid} ${s.name}`);
+    return `<div class="stu ${n ? "" : "zero"}"><button type="button" class="who" data-find="${esc(s.sid)}">${who}</button>
+      <span class="count"><button type="button" data-count="-1" data-sid="${esc(s.sid)}" aria-label="${who} 한 쪽 줄이기" ${n ? "" : "disabled"}>−</button>
+      <span>${n ? n + "쪽" : "미제출"}</span><button type="button" data-count="1" data-sid="${esc(s.sid)}" aria-label="${who} 한 쪽 늘리기">+</button></span></div>`;
+  }).join("");
+  const ready = !formProblem();
+  $("pages").innerHTML = pages.map((p, i) => {
+    const options = c.students.map(s => `<option value="${esc(s.sid)}" ${!p.out && s.sid === p.sid ? "selected" : ""}>${esc(s.sid + " " + s.name)}</option>`).join("");
+    return `<article class="page ${p.out ? "out" : p.sid ? "" : "none"}" id="page-${i}">
+      <div class="cap"><b>${i + 1}쪽</b><span>${p.out ? "제외" : p.sid ? `${esc(nameOf(p.sid))}${countOf(pages, p.sid) > 1 ? " " + orderOf(pages, i) + "쪽" : ""}` : "미배정"}</span><span class="seen">${!p.out && isSeen(cls, i) ? "확인" : ""}</span></div>
+      ${ready ? `<img class="crop" loading="lazy" alt="${i + 1}쪽 이름·학번 칸" src="${esc(url("crop", i, 480))}">
+      <img class="thumb" loading="lazy" alt="${i + 1}쪽 마스킹 결과" data-zoom="${i}" src="${esc(url("masked", i, 480))}">` : ""}
+      <div class="foot"><select class="field" data-page="${i}" aria-label="${i + 1}쪽 학생"><option value="">학생 선택</option>${options}<option value="out" ${p.out ? "selected" : ""}>제외(빈 쪽·표지)</option></select>
+      <button type="button" class="btn small" data-turn="${i}">90° 회전</button></div></article>`;
+  }).join("");
+  watcher.disconnect();
+  $("pages").querySelectorAll(".thumb").forEach(x => watcher.observe(x));
+  renderIssues();
+  renderDeck();
+}
+function renderBoxes() {
+  const s = form[side];
+  $("boxes").innerHTML = ["답안", "이름"].flatMap(kind => s[kind].map((b, i) =>
+    `<div class="box ${kind === "이름" ? "name" : ""}" style="left:${b[0] * 100}%;top:${b[1] * 100}%;width:${(b[2] - b[0]) * 100}%;height:${(b[3] - b[1]) * 100}%">
+     <b>${kind === "이름" ? "이름·학번" : kind}${s[kind].length > 1 ? " " + (i + 1) : ""}</b><button type="button" data-kind="${kind}" data-i="${i}" aria-label="${kind === "이름" ? "이름·학번" : kind} 칸 ${i + 1} 지우기">×</button></div>`)).join("");
+}
+function renderForm() {
+  const total = info().page_count;
+  $("sides").hidden = !form.다음쪽;
+  $("two-sides").checked = !!form.다음쪽;
+  document.querySelectorAll("[data-side]").forEach(b => b.classList.toggle("on", b.dataset.side === side));
+  document.querySelectorAll("[data-tool]").forEach(b => b.classList.toggle("on", b.dataset.tool === tool));
+  $("sample-label").textContent = `${sample + 1} / ${total}쪽`;
+  $("sample-prev").disabled = sample <= 0;
+  $("sample-next").disabled = sample >= total - 1;
+  const src = url("page", sample, 1100);
+  if ($("sample").getAttribute("src") !== src) $("sample").src = src;
+  renderBoxes();
+  const wrong = formProblem();
+  if (view === "form") say(wrong);
+  if (wrong) $("result").removeAttribute("src");
+  else $("result").src = url("masked", sample, 900, side === "첫쪽" ? 1 : 2);
+}
+function renderAll() { sample = Math.min(sample, info().page_count - 1); renderForm(); renderAssign(); renderDeck(); }
+function formChanged() { if (view === "form") renderForm(); else renderAssign(); renderDeck(); }
+function renderSaved() {
+  $("saved").hidden = !Object.keys(saved).length;
+  $("saved").innerHTML = '<option value="">저장한 양식</option>' + Object.keys(saved).map(n => `<option>${esc(n)}</option>`).join("");
+}
+const say = text => { $("message").textContent = text || ""; };
+
+/* ── 조작 ── */
+$("canvas").addEventListener("pointerdown", e => {
+  if (e.target.closest("button")) return;
+  const rect = $("canvas").getBoundingClientRect();
+  const at = ev => [Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width)), Math.min(1, Math.max(0, (ev.clientY - rect.top) / rect.height))];
+  const [x0, y0] = at(e);
+  const ghost = document.createElement("div");
+  ghost.className = "box" + (tool === "이름" ? " name" : "");
+  $("canvas").append(ghost);
+  let box = null;
+  const move = ev => {
+    const [x, y] = at(ev);
+    box = [Math.min(x0, x), Math.min(y0, y), Math.max(x0, x), Math.max(y0, y)].map(v => Math.round(v * 10000) / 10000);
+    Object.assign(ghost.style, { left: box[0] * 100 + "%", top: box[1] * 100 + "%", width: (box[2] - box[0]) * 100 + "%", height: (box[3] - box[1]) * 100 + "%" });
+  };
+  const stop = keep => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    window.removeEventListener("pointercancel", cancel);
+    ghost.remove();
+    if (!keep || !box || box[2] - box[0] < .01 || box[3] - box[1] < .008) return;
+    form[side][tool].push(box);
+    formChanged();
+  };
+  const up = () => stop(true), cancel = () => stop(false);
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
+  window.addEventListener("pointercancel", cancel);
+});
+$("boxes").onclick = e => {
+  const b = e.target.closest("button");
+  if (b) { form[side][b.dataset.kind].splice(+b.dataset.i, 1); formChanged(); }
+};
+$("boxes-clear").onclick = () => { form[side] = EMPTY(); formChanged(); };
+document.querySelectorAll("[data-tool]").forEach(b => { b.onclick = () => { tool = b.dataset.tool; renderForm(); }; });
+function pickSide(next) {
+  side = next;
+  const at = cur().pages.findIndex((p, i) => p.sid && !p.out && (next === "첫쪽" ? orderOf(cur().pages, i) === 1 : orderOf(cur().pages, i) > 1));
+  if (at >= 0) sample = at;
+  renderForm();
+}
+document.querySelectorAll("[data-side]").forEach(b => { b.onclick = () => pickSide(b.dataset.side); });
+$("two-sides").onchange = e => {
+  form.다음쪽 = e.target.checked ? JSON.parse(JSON.stringify(form.첫쪽)) : null;
+  pickSide(e.target.checked ? "다음쪽" : "첫쪽");
+  formChanged();
+};
+$("sample-prev").onclick = () => { sample--; renderForm(); };
+$("sample-next").onclick = () => { sample++; renderForm(); };
+$("saved").onchange = e => {
+  if (!saved[e.target.value]) return;
+  form = JSON.parse(JSON.stringify(saved[e.target.value]));
+  $("form-name").value = e.target.value;
+  side = "첫쪽";
+  formChanged();
+};
+$("form-save").onclick = async () => {
+  try {
+    saved = (await post("/api/form", { name: $("form-name").value, form })).saved_forms;
+    renderSaved();
+    $("saved").value = $("form-name").value.trim();
+    say("양식 저장 완료");
+  } catch (err) { say(err.message); }
+};
+$("classes").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  pending = null; $("pending").hidden = true;
+  cls = b.dataset.cls; sample = 0; renderAll();
+};
+$("per-apply").onclick = () => {
+  const n = Math.max(1, Math.min(50, parseInt($("per").value, 10) || 1));
+  const want = Object.fromEntries(info().students.map(s => [s.sid, n]));
+  propose(`학생당 ${n}쪽`, resequence(cur().pages, info().students, want, 0, 0), want);
+};
+$("students").onclick = e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  if (b.dataset.count) return changeCount(b.dataset.sid, +b.dataset.count);
+  const at = cur().pages.findIndex(p => !p.out && p.sid === b.dataset.find);
+  if (at >= 0) $(`page-${at}`).scrollIntoView({ block: "center" });
+};
+$("pages").onchange = e => { if (e.target.dataset.page) changePage(+e.target.dataset.page, e.target.value); };
+$("pages").onclick = e => {
+  const turn = e.target.closest("[data-turn]"), zoom = e.target.closest("[data-zoom]");
+  if (turn) { const p = cur().pages[+turn.dataset.turn]; p.rot = (p.rot + 90) % 360; formChanged(); }
+  else if (zoom && !formProblem()) { $("zoom-img").src = url("masked", +zoom.dataset.zoom, 1600); $("zoom").showModal(); }
+};
+$("zoom-close").onclick = () => $("zoom").close();
+$("pending-apply").onclick = () => settle(pending.next, pending.want);
+$("pending-only").onclick = () => settle(pending.only);
+$("pending-cancel").onclick = () => { pending = null; $("pending").hidden = true; renderAssign(); };
+document.querySelectorAll("[data-view]").forEach(b => { b.onclick = () => showView(b.dataset.view); });
+$("cancel").onclick = async () => {
+  await post("/api/cancel").catch(() => {});
+  finish("마스킹 취소", "");
+};
+function finish(title, text) {
+  $("view-form").hidden = $("view-assign").hidden = $("deck").hidden = $("pending").hidden = $("cancel").hidden = $("views").hidden = true;
+  $("done").hidden = false;
+  $("done").querySelector("h1").textContent = title;
+  $("done-text").textContent = text;
+  scrollTo(0, 0);
+}
+$("commit").onclick = async () => {
+  if (view === "form") { const wrong = formProblem(); if (wrong) say(wrong); else showView("assign"); return; }
+  if (pending) { $("pending-apply").focus(); return; }
+  const stop = findIssues().find(x => x.stop);
+  if (stop) { say(stop.text); stop.go(); return; }
+  const next = firstUnseen();
+  if (next) { goPage(...next); return; }
+  $("commit").disabled = true;
+  say("저장 중");
+  try {
+    const assignments = classes.flatMap(c => plan[c.class_label].pages.map((p, i) => ({
+      class_label: c.class_label, page_index: i, student_id: p.out ? null : p.sid, exclude: p.out, rotate: p.rot })));
+    await post("/api/commit", { form, assignments });
+    finish("마스킹 완료", "대화창에 「마스킹 완료」 입력");
+  } catch (err) { say(err.message); $("commit").disabled = false; }
+};
+
+(async () => {
+  try {
+    const res = await fetch("/api/mask-init", { headers: { "X-Seteuk-Token": TOKEN }, cache: "no-store" });
+    const init = await res.json();
+    classes = init.classes;
+    saved = init.saved_forms || {};
+    form = init.form || { 첫쪽: { 답안: [], 이름: [[0, 0, 1, 0.14]] }, 다음쪽: null };
+    for (const c of classes) {
+      const per = init.pages_per_student || Math.max(1, Math.round(c.page_count / Math.max(1, c.students.length)));
+      plan[c.class_label] = firstPlan(c, per);
+      const before = (init.plan || {})[c.class_label];  // 다시 열면 앞서 확정한 배정에서 시작한다
+      if (before && before.length === c.page_count)
+        plan[c.class_label] = { pages: before, want: Object.fromEntries(c.students.map(s => [s.sid, countOf(before, s.sid)])) };
+      if (c === classes[0]) $("per").value = per;
+    }
+    cls = classes[0].class_label;
+    renderSaved();
+    renderAll();
+  } catch (err) { say("자료를 읽지 못했습니다."); }
+})();
+</script>
+</body>
+</html>

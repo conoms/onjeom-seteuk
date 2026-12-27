@@ -1,0 +1,16 @@
+{
+  "seteuk-pii-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|run_command|write_file|edit_file|call_mcp_tool|mcp__.*|generate_image|write_to_file|replace_file_content|multi_replace_file_content|grep_search|list_dir|find_by_name",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd skills/seteuk-harness/scripts && (.\\pii_guard.cmd always || sh ./pii_guard.cmd always)",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
