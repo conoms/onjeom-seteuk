@@ -17,7 +17,12 @@
     ROSTER_EXTERNAL_STUDENT: "명단에 없는 학생 답안",
   };
 
+  const EXCLUDED = "-";
+
   let scanData = null;
+  let picks = {};      // 파일 경로 → 교사가 고른 학번, 쓰지 않는 파일은 "-"
+  let match = null;    // 학생별 답안의 연결 상태
+  let matching = null; // 마지막으로 시작한 대조
 
   function node(tag, className, text) {
     const item = document.createElement(tag);
@@ -47,7 +52,7 @@
   }
 
   function sourceMeta(source) {
-    if (source.kind === "individual-files") return `학생 ${source.student_count}명`;
+    if (source.kind === "individual-files") return source.student_count ? `학생 ${source.student_count}명` : "";
     if (source.kind === "table-sheet") return `학생 ${source.student_count}명`;
     if (source.kind === "table-error") return "읽기 실패";
     return "";
@@ -63,7 +68,7 @@
     classInput.value = source._class;
     classInput.placeholder = "반";
     classInput.setAttribute("aria-label", `${source.display_name} 반`);
-    classInput.addEventListener("input", (event) => { source._class = event.target.value; });
+    classInput.addEventListener("input", (event) => { source._class = event.target.value; requestMatch(400); });
     const roles = node("div", "roles");
     roles.setAttribute("role", "group");
     roles.setAttribute("aria-label", `${source.display_name} 역할`);
@@ -76,7 +81,10 @@
       return [role, button];
     });
     const warn = node("p", "warn");
-    row.append(text, classInput, roles, warn);
+    const links = node("div", "links");
+    links.hidden = true;
+    row.append(text, classInput, roles, warn, links);
+    source._links = links;
     source._row = row;
     source._update = () => {
       buttons.forEach(([role, button]) => button.setAttribute("aria-pressed", String(hasRole(source, role))));
@@ -88,15 +96,117 @@
     return row;
   }
 
-  function missingEstimate() {
-    const population = roleSources("population").reduce((sum, source) => sum + (source.student_count || 0), 0);
-    const answers = roleSources("answer");
-    if (!population || !answers.length || answers.some((source) => source.kind !== "individual-files")) return 0;
-    return Math.max(0, population - answers.reduce((sum, source) => sum + (source.student_count || 0), 0));
+  const assignments = () => scanData.sources.filter((source) => source._roles.length).map((source) => ({
+    source_id: source.source_id,
+    roles: source._roles,
+    class_label: source._class.trim() || source.class_label || "전체",
+  }));
+  const unlinked = () => (match?.files || []).filter((file) => !picks[file.path] && !file.later);
+
+  async function post(path, body) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Seteuk-Token": token },
+      body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (!response.ok || !result.ok) throw new Error(result.message || "저장 실패");
+    return result;
+  }
+
+  /** 답안 파일을 명단과 대조한다. 잇따라 바꾸면 마지막 선택만 대조한다. */
+  function requestMatch(delay = 0) {
+    matching = (async () => {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      const mine = matching;
+      let result = null;
+      let error = "";
+      if (roleSources("answer").length && roleSources("population").length) {
+        try {
+          result = await post("/api/match", { assignments: assignments(), file_students: picks });
+        } catch (failure) {
+          error = failure.message;
+        }
+      }
+      if (mine !== matching) return;
+      match = result;
+      renderLinks();
+      renderStates();
+      if (error) $("#form-status").textContent = error;
+    })();
+  }
+
+  function studentSelect(file) {
+    const select = node("select", "field");
+    select.setAttribute("aria-label", `${file.path} 학생`);
+    const option = (value, label) => {
+      const item = node("option", "", label);
+      item.value = value;
+      return item;
+    };
+    select.append(option("", file.later ? "나중에 연결" : "학생 선택"), option(EXCLUDED, "사용 안 함"));
+    match.students.forEach((student) => select.append(option(student.sid, `${student.sid} ${student.name}`)));
+    select.value = picks[file.path] || "";
+    select.addEventListener("change", () => {
+      if (select.value) picks[file.path] = select.value;
+      else delete picks[file.path];
+      select.removeAttribute("aria-invalid");
+      $("#form-status").textContent = "";
+      linkTitles();
+      requestMatch();
+    });
+    return select;
+  }
+
+  function linkTitles() {
+    scanData.sources.forEach((source) => {
+      const title = source._links.querySelector("summary");
+      if (!title) return;
+      const files = match.files.filter((file) => file.source_id === source.source_id);
+      const open = files.filter((file) => !picks[file.path]);
+      const need = open.filter((file) => !file.later).length;
+      title.classList.toggle("need", need > 0);
+      title.textContent = need ? `확인 필요 ${need}개` : open.length ? `나중에 연결 ${open.length}개` : `직접 연결 ${files.length}개`;
+    });
+  }
+
+  /** 학생을 정하지 못한 파일만 그 자료 아래에 펼친다. 목록이 그대로면 고르던 자리를 지킨다. */
+  function renderLinks() {
+    const students = (match?.students || []).map((student) => student.sid).join();
+    scanData.sources.forEach((source) => {
+      const files = (match?.files || []).filter((file) => file.source_id === source.source_id);
+      const key = files.length ? JSON.stringify([files.map((file) => [file.path, file.reason, file.later]), students]) : "";
+      if (source._linkKey === key) return;
+      source._linkKey = key;
+      source._links.hidden = !files.length;
+      if (!files.length) {
+        source._links.replaceChildren();
+        return;
+      }
+      const box = node("details");
+      box.open = files.some((file) => !file.later && !picks[file.path]);
+      const list = node("ul");
+      files.forEach((file) => {
+        const line = node("li");
+        const text = node("div");
+        text.append(node("div", "file", file.path), node("div", "meta", file.reason));
+        line.append(text, studentSelect(file));
+        list.append(line);
+      });
+      box.append(node("summary"), list);
+      source._links.replaceChildren(box);
+    });
+    if (match) linkTitles();
   }
 
   function update() {
     scanData.sources.forEach((source) => source._update());
+    renderStates();
+    $("#form-status").textContent = "";
+    requestMatch();
+  }
+
+  function renderStates() {
     const states = $("#states");
     states.replaceChildren();
     const add = (text, need) => states.append(node("span", need ? "need" : "", text));
@@ -107,9 +217,15 @@
     const population = roleSources("population");
     if (population.some((source) => !hasRole(source, "evaluation"))) add(`명단 ${population.length}개`);
     else if (!population.length && roleSources("evaluation").length) add("명단 필요", true);
-    const missing = missingEstimate();
-    if (missing) add(`미제출 추정 ${missing}명`);
-    $("#form-status").textContent = "";
+    if (match?.population && (match.linked || match.files.length)) {
+      add(`${match.population}명 중 ${match.linked}명 연결`);
+      const need = unlinked().length;
+      const later = match.files.filter((file) => file.later && !picks[file.path]).length;
+      if (need) add(`확인 필요 ${need}개`, true);
+      if (later) add(`나중에 연결 ${later}개`);
+      const missing = match.population - match.linked;
+      if (!need && !later && !match.unified && missing > 0) add(`미제출 추정 ${missing}명`);
+    }
   }
 
   function filterRows() {
@@ -163,6 +279,7 @@
       if (!chosen.size) {
         form.elements.activity_name.value = String(scanData.activity_dir || "").split(/[\\/]/).filter(Boolean).pop() || "";
         restorePrevious();
+        picks = { ...(scanData.file_students || {}) };
       } else scanData.sources.forEach((source) => {
         const before = chosen.get(source.source_id);
         if (before) { source._roles = before._roles; source._class = before._class; source._changed = before._changed; }
@@ -185,6 +302,13 @@
     if (!roleSources("answer").length) return ["답안을 선택하세요."];
     if (!roleSources("evaluation").length) return ["채점표를 선택하세요."];
     if (!roleSources("population").length) return ["명단을 선택하세요."];
+    const waiting = unlinked();
+    if (waiting.length) {
+      const source = scanData.sources.find((item) => item.source_id === waiting[0].source_id);
+      source._links.querySelector("details").open = true;
+      const index = match.files.filter((file) => file.source_id === source.source_id).indexOf(waiting[0]);
+      return [`연결되지 않은 답안 ${waiting.length}개 확인 필요`, source._links.querySelectorAll("select")[index]];
+    }
     const bad = scanData.sources.find((source) => source._roles.length && blocking(source).length);
     if (bad) return [blocking(bad)[0], bad._row.querySelector("button")];
     if (!fields.activity_name.value.trim()) return ["활동명을 입력하세요.", fields.activity_name];
@@ -222,6 +346,10 @@
     event.preventDefault();
     if (!scanData) return;
     const status = $("#form-status");
+    for (let last = null; last !== matching;) {
+      last = matching;
+      await last;
+    }
     Array.from(form.elements).forEach((item) => item.removeAttribute("aria-invalid"));
     const wrong = problem();
     if (wrong) {
@@ -238,24 +366,15 @@
     status.textContent = "";
     const fields = form.elements;
     try {
-      const response = await fetch("/api/finalize", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Seteuk-Token": token },
-        body: JSON.stringify({
-          activity_name: fields.activity_name.value.trim(),
-          target_bytes: Number(fields.target_bytes.value),
-          max_bytes: Number(fields.max_bytes.value),
-          evaluation_complete: fields.evaluation_complete.checked,
-          evaluation_date_override: fields.evaluation_date_override.value,
-          assignments: scanData.sources.filter((source) => source._roles.length).map((source) => ({
-            source_id: source.source_id,
-            roles: source._roles,
-            class_label: source._class.trim() || source.class_label || "전체",
-          })),
-        }),
+      const body = await post("/api/finalize", {
+        activity_name: fields.activity_name.value.trim(),
+        target_bytes: Number(fields.target_bytes.value),
+        max_bytes: Number(fields.max_bytes.value),
+        evaluation_complete: fields.evaluation_complete.checked,
+        evaluation_date_override: fields.evaluation_date_override.value,
+        assignments: assignments(),
+        file_students: picks,
       });
-      const body = await response.json();
-      if (!response.ok || !body.ok) throw new Error(body.message || "저장 실패");
       renderResult(body);
     } catch (error) {
       status.textContent = error.message;

@@ -26,9 +26,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import setup_guard  # noqa: E402
 
 SOURCE = Path(os.path.abspath(__file__)).parents[1]
-NAME = "seteuk-harness"  # 저장소·기록 폴더 이름. 플러그인과 명령어 이름은 onjeom이다
-RAW = f"https://raw.githubusercontent.com/ghga20-ui/{NAME}/plugin/skills/onjeom/pyproject.toml"
-GUIDE = f"https://ghga20-ui.github.io/{NAME}/install.md"
+NAME = "seteuk-harness"  # 기록 폴더와 예전 설치 자리의 이름. 플러그인과 명령어 이름은 onjeom이다
+REPO = "onjeom-seteuk"
+RAW = f"https://raw.githubusercontent.com/ghga20-ui/{REPO}/plugin/skills/onjeom/pyproject.toml"
+GUIDE = f"https://ghga20-ui.github.io/{REPO}/install.md"
 MARK = ".설치정보.json"  # 예전 설치 프로그램이 복사한 폴더에 남긴 표시
 RECORDS = ("성장", "활동이력")
 

@@ -1,13 +1,13 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "onjeom",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "수행평가 답안과 교사의 채점 결과로 근거가 표시된 세특 초안을 만듭니다.",
   "author": {
     "name": "ghga20-ui"
   },
-  "homepage": "https://ghga20-ui.github.io/seteuk-harness/",
-  "repository": "https://github.com/ghga20-ui/seteuk-harness",
+  "homepage": "https://ghga20-ui.github.io/onjeom-seteuk/",
+  "repository": "https://github.com/ghga20-ui/onjeom-seteuk",
   "license": "MIT",
   "displayName": "온점"
 }
