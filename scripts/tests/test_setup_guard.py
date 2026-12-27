@@ -76,7 +76,7 @@ def test_only_setup_may_run_before_python_is_there(tmp_path, monkeypatch):
     if os.name == "nt":
         path = os.path.join(os.environ["SystemRoot"], "System32")
     else:
-        for name in ("dirname", "cat", "grep"):
+        for name in ("sh", "dirname", "cat", "grep"):
             (tmp_path / name).symlink_to(shutil.which(name))
         path = str(tmp_path)
     env = {**os.environ, "PATH": path, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}

@@ -49,16 +49,16 @@ jobs:
           exit "$fail"
 
   plugin:
-    # 사용자가 받는 플러그인을 그대로 만들어, 전용 파이썬을 받는 준비 명령과 훅을 세 운영체제에서 실행한다.
+    # 사용자가 받는 플러그인을 그대로 만들어, 전용 파이썬을 받는 준비 명령과 훅을 실행한다.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: bash
-    steps:
+    steps: &plugin-steps
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -87,8 +87,16 @@ jobs:
           python -m pip install pytest -r requirements.txt
           python -m pytest scripts/tests/test_setup.py scripts/tests/test_setup_guard.py -q
 
+  plugin-macos:
+    # GitHub가 macOS 컴퓨터를 배정하지 못해 끝나는 일이 잦아 배포(publish)는 이 결과를 기다리지 않는다.
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps: *plugin-steps
+
   publish:
-    # 시험을 모두 통과하고 pyproject.toml의 버전이 바뀌었을 때만 사용자가 받는 plugin 가지에 올린다.
+    # macOS를 뺀 시험을 모두 통과하고 pyproject.toml의 버전이 바뀌었을 때만 사용자가 받는 plugin 가지에 올린다.
     needs: [test, plugin]
     if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest

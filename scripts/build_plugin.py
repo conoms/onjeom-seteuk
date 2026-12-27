@@ -100,6 +100,7 @@ def build(target: Path) -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")
     if len(sys.argv) != 2:
         raise SystemExit(__doc__)
     build(Path(sys.argv[1]))
