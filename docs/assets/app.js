@@ -41,7 +41,7 @@
       words.at(-1).append(one(".dot", h1));
       text.replaceWith(...words.flatMap((w, k) => k ? [" ", w] : [w]));
     }
-    all(".lead, .strengths .panel, .sheet, .split > *, .screens-head").filter((el) => !el.closest(".finale")).forEach((el) => {
+    all(".lead, .group, .strengths .panel, .sheet, .split > *, .screens-head").filter((el) => !el.closest(".finale")).forEach((el) => {
       el.classList.add("reveal");
       onceSeen(el, () => el.classList.add("in"), .12);
     });
@@ -125,6 +125,45 @@
     });
   })();
 
+  // 1-1. 채팅창 예시: 대화가 오간 뒤 두 구절에 형광펜이 그어지고 질문이 나온다
+  (() => {
+    const chat = one("#chat"), asks = one("#asks"), [user, reply] = all("p", chat);
+    if (calm.matches) return;
+    chat.classList.add("play"); asks.classList.add("play");
+    const questions = all("li", asks);
+    let done = false;
+    const finish = () => { if (done) return; done = true; questions.forEach((li) => li.classList.add("shown")); };
+    onceSeen(asks, async () => { await wait(3600); finish(); }, .6); // 대화를 건너뛰고 내려와도 질문은 보인다
+    onceSeen(chat, async () => {
+      user.classList.add("shown");
+      await wait(700);
+      const dots = document.createElement("span");
+      dots.className = "typing"; dots.setAttribute("aria-hidden", "true");
+      dots.append(...[0, 1, 2].map(() => document.createElement("i")));
+      reply.hidden = true; chat.append(dots);
+      await wait(1000);
+      dots.remove(); reply.hidden = false;
+      await wait(30);
+      reply.classList.add("shown");
+      await wait(700);
+      for (const [i, m] of all("mark", chat).entries()) {
+        m.classList.add("drawn");
+        await wait(350);
+        questions[i].classList.add("shown");
+        await wait(650);
+      }
+      finish();
+    }, .5);
+  })();
+
+  // 1-2. 모토
+  (() => {
+    const motto = one("#motto");
+    if (calm.matches) return;
+    motto.classList.add("play");
+    onceSeen(motto, () => motto.classList.add("shown"), .8);
+  })();
+
   // 2. 개인정보: 가린 사본 비교, 이름 합치기
   (() => {
     const sheet = one("#sheet"), range = one("input", sheet);
@@ -136,6 +175,16 @@
       if (calm.matches) return;
       tween(1500, (p) => { if (!used) { const v = 100 - 62 * p; range.value = v; set(v); } });
     }, .6);
+
+    // 파일 열어 보기: 원본은 흔들리며 막히고, 번호로 바꾼 답안만 열린다
+    const files = all("#gate li");
+    let tried = false;
+    const open = (li) => {
+      li.classList.remove("tried"); void li.offsetWidth; li.classList.add("tried");
+      if (!calm.matches && !one(".ok", li)) one(".doc", li).animate([0, -7, 6, -4, 2, 0].map((x) => ({ transform: `translateX(${x}px)` })), { duration: 380 });
+    };
+    files.forEach((li) => one("button", li).addEventListener("click", () => { tried = true; open(li); }));
+    onceSeen(one("#gate"), async () => { await wait(700); if (!tried) open(files[0]); }, .7);
 
     const merge = one("#merge"), button = one("button", merge), names = all("li b", merge);
     names.forEach((b) => { b.dataset.token = b.textContent; });

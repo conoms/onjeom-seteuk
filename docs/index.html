@@ -52,12 +52,33 @@
       <p class="hint">번호를 누르면 근거 답안을 표시합니다. 이름과 답안은 모두 가상입니다.</p>
     </section>
 
-    <section class="strengths frame" id="strengths" aria-label="특징">
-      <article id="privacy">
+    <section class="why frame" id="why" aria-labelledby="why-title">
+      <div class="lead">
+        <h2 id="why-title">세특은 채팅창에서도 쓸 수 있습니다</h2>
+        <p>하지만 학생의 이름이 그대로 전달되고, 교사의 판단 없이 쓴 글이 교사의 이름으로 남습니다.</p>
+      </div>
+      <div>
+        <div class="chat" id="chat">
+          <p class="ask"><mark data-n="1">10101 강가상</mark> 학생의 <span class="keep">세특을 써 줘.</span></p>
+          <p class="reply"><mark data-n="2">환경 문제에 관심을 가지고 해결 방안을 제시하였으며, 논리적으로 사고하는 능력이 돋보임.</mark></p>
+        </div>
+        <p class="hint">일반 채팅창 예시입니다. 이름은 가상입니다.</p>
+      </div>
+      <ol class="asks" id="asks">
+        <li><a href="#privacy"><span class="no" aria-hidden="true">1</span>학생의 이름은 어디로 갔습니까?</a></li>
+        <li><a href="#judgment"><span class="no" aria-hidden="true">2</span>이 문장에 교사의 판단이 있습니까?</a></li>
+      </ol>
+      <p class="motto" id="motto"><span>조금 느리더라도 안전하게, 정확하게</span><i class="dot" aria-hidden="true"></i></p>
+    </section>
+
+    <div class="strengths frame" id="strengths">
+      <section id="privacy" aria-labelledby="privacy-title">
+      <h2 class="group" id="privacy-title"><span class="no" aria-hidden="true">1</span>학생의 개인정보</h2>
+      <article>
         <div class="lead">
-          <h2>이름과 학번을 AI에 보내지 않음</h2>
-          <p>이름과 학번 대신 난수 번호를 붙여 작업합니다. 손글씨 답안은 이름을 가린 사본만 보냅니다. 이름은 마지막에 컴퓨터 안에서 스크립트로 합칩니다.</p>
-          <p class="small">학생이 쓴 글의 내용은 AI에 전달됩니다. 글에 적힌 별명이나 SNS 계정은 가려지지 않습니다.</p>
+          <h3>이름과 학번을 AI에 보내지 않음</h3>
+          <p>이름과 학번은 교사의 컴퓨터에서 스크립트가 난수 번호로 바꿉니다. 이 작업에는 AI를 사용하지 않습니다. AI가 명단이나 답안 원본을 열려고 하면 훅이 차단합니다. 이름은 초안을 쓴 뒤 스크립트로 다시 합칩니다.</p>
+          <p class="small">손글씨 답안은 이름을 가린 사본만 보냅니다. 학생이 쓴 글의 내용은 AI에 전달됩니다. 글에 적힌 별명이나 SNS 계정은 가려지지 않습니다. 훅은 보조 장치이며 모든 방법을 막지는 못합니다.</p>
         </div>
         <div class="stack">
           <div class="sheet" id="sheet">
@@ -75,6 +96,14 @@
             <span class="handle" aria-hidden="true"></span>
           </div>
           <p class="hint">손잡이를 좌우로 움직이면 AI가 보는 답안지로 바뀝니다.</p>
+          <div class="panel gate" id="gate">
+            <h4>AI가 파일을 열 때</h4>
+            <ul>
+              <li><span class="doc">학생 명단.xlsx</span><span class="result" role="status">훅이 차단함</span><button class="plain-button" type="button" aria-label="학생 명단.xlsx, AI로 열기">AI로 열기</button></li>
+              <li><span class="doc">학생 답안.xlsx</span><span class="result" role="status">훅이 차단함</span><button class="plain-button" type="button" aria-label="학생 답안.xlsx, AI로 열기">AI로 열기</button></li>
+              <li><span class="doc">번호로 바꾼 답안</span><span class="result ok" role="status">번호만 있어 열 수 있음</span><button class="plain-button" type="button" aria-label="번호로 바꾼 답안, AI로 열기">AI로 열기</button></li>
+            </ul>
+          </div>
           <div class="panel merge" id="merge">
             <ul>
               <li><b data-name="10101 강가상">S-3F7A</b><span>남은 음식의 무게와 설문을 근거로, 급식이 남는 원인이 배식 방식에 있음을 밝힘.</span></li>
@@ -85,11 +114,33 @@
           </div>
         </div>
       </article>
+      </section>
+
+      <section id="judgment" aria-labelledby="judgment-title">
+      <h2 class="group" id="judgment-title"><span class="no" aria-hidden="true">2</span>교사의 판단</h2>
+      <article>
+        <div class="lead">
+          <h3>채점은 교사의 권한이자 책임</h3>
+          <p>채점 자료가 없으면 세특을 쓰지 않습니다. 교사가 학생의 글을 읽고 채점한 다음에 초안을 작성합니다.</p>
+        </div>
+        <div class="panel grading" id="grading">
+          <div class="slots">
+            <div class="slot filled"><span class="file">학생 답안.xlsx</span></div>
+            <div class="slot" id="slot"><span>채점표를 놓는 곳</span></div>
+          </div>
+          <div class="tray"><button class="file" type="button" id="score-file">채점표.xlsx</button></div>
+          <div class="page" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+          <div class="grading-foot">
+            <span role="status" id="grading-status" data-on="초안 작성 가능" data-off="채점표가 없어 작성할 수 없음">채점표가 없어 작성할 수 없음</span>
+            <button class="plain-button" type="button" id="score-remove" hidden>채점표 빼기</button>
+          </div>
+        </div>
+      </article>
 
       <article>
         <div class="lead">
-          <h2>인터뷰로 정하는 세특의 초점</h2>
-          <p>세특 문장은 어느 채팅창에서나 쉽게 만들 수 있습니다. 온점은 문장을 쓰기 전에 교사에게 먼저 묻습니다. 과제의 맥락, 눈여겨본 점, 원하는 문체를 확인합니다. 이를 바탕으로 학생의 핵심이 드러나는 세특을 씁니다.</p>
+          <h3>인터뷰로 정하는 세특의 초점</h3>
+          <p>온점은 문장을 쓰기 전에 교사에게 먼저 묻습니다. 과제의 맥락, 눈여겨본 점, 원하는 문체를 확인합니다. 이를 바탕으로 학생의 핵심이 드러나는 세특을 씁니다.</p>
         </div>
         <form class="panel interview" id="interview">
           <fieldset>
@@ -121,26 +172,7 @@
 
       <article>
         <div class="lead">
-          <h2>채점은 교사의 권한이자 책임</h2>
-          <p>채점 자료가 없으면 세특을 쓰지 않습니다. 교사가 학생의 글을 읽고 채점한 다음에 초안을 작성합니다.</p>
-        </div>
-        <div class="panel grading" id="grading">
-          <div class="slots">
-            <div class="slot filled"><span class="file">학생 답안.xlsx</span></div>
-            <div class="slot" id="slot"><span>채점표를 놓는 곳</span></div>
-          </div>
-          <div class="tray"><button class="file" type="button" id="score-file">채점표.xlsx</button></div>
-          <div class="page" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-          <div class="grading-foot">
-            <span role="status" id="grading-status" data-on="초안 작성 가능" data-off="채점표가 없어 작성할 수 없음">채점표가 없어 작성할 수 없음</span>
-            <button class="plain-button" type="button" id="score-remove" hidden>채점표 빼기</button>
-          </div>
-        </div>
-      </article>
-
-      <article>
-        <div class="lead">
-          <h2>고친 내용을 다음 세특에 반영</h2>
+          <h3>고친 내용을 다음 세특에 반영</h3>
           <p>초안은 교사가 검토하고 고쳐 확정합니다. 고친 내용은 규칙으로 정리합니다. 교사가 승인한 규칙을 다음 세특에 적용합니다.</p>
           <p class="small">규칙은 실제 글쓰기·말하기 활동 5개에서 교사가 승인한 것입니다. 초안은 가상입니다.</p>
         </div>
@@ -167,29 +199,8 @@
           <p class="hint">규칙을 누르면 초안에 적용됩니다.</p>
         </div>
       </article>
-
-      <article>
-        <div class="lead">
-          <h2>추가 비용 없이 기존 구독 그대로</h2>
-          <p>API 키를 발급받거나 사용료를 따로 결제하지 않습니다. 이미 구독 중인 Claude, ChatGPT, Antigravity 앱 안에서 작동합니다.</p>
-          <p class="small">작업량은 구독 요금제의 사용 한도에 포함됩니다. 학생이 많으면 한도가 다시 채워질 때까지 기다려야 할 수 있습니다.</p>
-        </div>
-        <form class="panel interview cost">
-          <fieldset class="row">
-            <legend>사용하는 앱</legend>
-            <label><input type="radio" name="app" value="claude" checked><span>Claude</span></label>
-            <label><input type="radio" name="app" value="chatgpt"><span>ChatGPT</span></label>
-            <label><input type="radio" name="app" value="antigravity"><span>Antigravity</span></label>
-          </fieldset>
-          <dl>
-            <div><dt><span data-app="claude">Claude</span><span data-app="chatgpt">ChatGPT</span><span data-app="antigravity">Antigravity</span> 구독 요금</dt><dd>그대로</dd></div>
-            <div><dt>온점 이용료</dt><dd>없음</dd></div>
-            <div><dt>API 사용료</dt><dd>없음</dd></div>
-            <div class="total"><dt>추가 비용</dt><dd><mark>0원</mark></dd></div>
-          </dl>
-        </form>
-      </article>
-    </section>
+      </section>
+    </div>
 
     <section class="split frame" id="flow" aria-labelledby="flow-title">
       <h2 id="flow-title">작업 순서</h2>
@@ -219,6 +230,30 @@
         <div role="tabpanel" id="s3" aria-labelledby="tab-s3" tabindex="0" hidden><img src="assets/screen-review-flag.png" width="1440" height="720" loading="lazy" alt="확인할 문장과 승인 단추가 초안 아래에 있는 검수 화면"></div>
         <div role="tabpanel" id="s4" aria-labelledby="tab-s4" tabindex="0" hidden><img src="assets/screen-excel.png" width="1440" height="686" loading="lazy" alt="학번, 이름, 세특, 바이트 수가 포함된 세특 초안 엑셀"></div>
       </div>
+    </section>
+
+    <section class="strengths frame" id="cost" aria-label="비용">
+      <article>
+        <div class="lead">
+          <h2>추가 비용 없이 기존 구독 그대로</h2>
+          <p>API 키를 발급받거나 사용료를 따로 결제하지 않습니다. 이미 구독 중인 Claude, ChatGPT, Antigravity 앱 안에서 작동합니다.</p>
+          <p class="small">작업량은 구독 요금제의 사용 한도에 포함됩니다. 학생이 많으면 한도가 다시 채워질 때까지 기다려야 할 수 있습니다.</p>
+        </div>
+        <form class="panel interview cost">
+          <fieldset class="row">
+            <legend>사용하는 앱</legend>
+            <label><input type="radio" name="app" value="claude" checked><span>Claude</span></label>
+            <label><input type="radio" name="app" value="chatgpt"><span>ChatGPT</span></label>
+            <label><input type="radio" name="app" value="antigravity"><span>Antigravity</span></label>
+          </fieldset>
+          <dl>
+            <div><dt><span data-app="claude">Claude</span><span data-app="chatgpt">ChatGPT</span><span data-app="antigravity">Antigravity</span> 구독 요금</dt><dd>그대로</dd></div>
+            <div><dt>온점 이용료</dt><dd>없음</dd></div>
+            <div><dt>API 사용료</dt><dd>없음</dd></div>
+            <div class="total"><dt>추가 비용</dt><dd><mark>0원</mark></dd></div>
+          </dl>
+        </form>
+      </article>
     </section>
   </main>
 
