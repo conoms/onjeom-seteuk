@@ -6,8 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh \"${PLUGIN_ROOT}/skills/seteuk-harness/scripts/pii_guard.cmd\" always",
-            "commandWindows": "cmd /d /c \"cd /d ${PLUGIN_ROOT}\\skills\\seteuk-harness\\scripts&&.\\pii_guard.cmd always\"",
+            "command": "sh \"${PLUGIN_ROOT}/skills/onjeom/scripts/pii_guard.cmd\" always",
+            "commandWindows": "cmd /d /c \"cd /d ${PLUGIN_ROOT}\\skills\\onjeom\\scripts&&.\\pii_guard.cmd always\"",
             "timeout": 10
           }
         ]

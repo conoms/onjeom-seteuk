@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd skills/seteuk-harness/scripts && (.\\pii_guard.cmd always || sh ./pii_guard.cmd always)",
+            "command": "cd skills/onjeom/scripts && (.\\pii_guard.cmd always || sh ./pii_guard.cmd always)",
             "timeout": 10
           }
         ]

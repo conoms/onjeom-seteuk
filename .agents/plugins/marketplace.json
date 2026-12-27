@@ -5,7 +5,7 @@
   },
   "plugins": [
     {
-      "name": "seteuk-harness",
+      "name": "onjeom",
       "source": {
         "source": "local",
         "path": "./"
