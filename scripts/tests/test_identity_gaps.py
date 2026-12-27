@@ -192,14 +192,16 @@ def test_html_keeps_text_outside_tables(tmp_path):
     assert extract_sources.extract(path)[1] == "감상 본문\n표"
 
 
-@pytest.mark.parametrize("written", ["010-1234-5678", "010 1234 5678", "01012345678", "+82 10-1234-5678", "02-123-4567"])
+@pytest.mark.parametrize("written", ["010-1234-5678", "010 1234 5678", "01012345678", "+82 10-1234-5678", "02-123-4567",
+                                     "010–1234–5678", "010—1234—5678", "010－1234－5678", "02–123–4567", "—010-1234-5678—"])
 def test_phone_numbers_are_masked(written):
     out = mask(f"문의는 {written}로 받았다.")
     assert "[전화번호]" in out and "5678" not in out and "4567" not in out
     assert any(code == "PHONE_LEAK" for _, code, _ in ps.scan_leak(written, ROSTER, "본문"))
 
 
-@pytest.mark.parametrize("text", ["2026-10-12에 1,012명을 조사했다.", "값은 0.1234 5678이다.", "3-1234-5678번 책", "101-1234 문제"])
+@pytest.mark.parametrize("text", ["2026-10-12에 1,012명을 조사했다.", "값은 0.1234 5678이다.", "3-1234-5678번 책", "101-1234 문제",
+                                  "1910–1945년", "2010–1234쪽", "그는 — 1945년에 — 돌아왔다."])
 def test_ordinary_numbers_are_not_phone_numbers(text):
     assert "[전화번호]" not in mask(text)
 
