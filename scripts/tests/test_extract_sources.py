@@ -70,7 +70,7 @@ def test_sniff_xlsx(tmp_path):
 
 
 def test_sniff_ole_binary(tmp_path):
-    assert sniff_format(make_fake_hwp(tmp_path)) == "hwp-or-ole"
+    assert sniff_format(make_fake_hwp(tmp_path)) == "old-office"
 
 
 def test_extract_hwpx_paragraphs(tmp_path):

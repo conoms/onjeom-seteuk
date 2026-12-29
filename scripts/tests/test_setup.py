@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -135,8 +136,11 @@ def test_plugin_runs_only_when_called_by_name(plugin):
     assert "\nname: onjeom\n" in front and "\ndisable-model-invocation: true\n" in front
     assert f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{build_plugin.NAME}/scripts/pii_guard.cmd' in front
     assert "allow_implicit_invocation: false" in (skill / "agents" / "openai.yaml").read_text(encoding="utf-8")
-    # Claude가 저절로 읽는 이름이라, 있으면 모든 대화에서 훅이 돈다
-    assert not (plugin / "hooks" / "hooks.json").exists()
+    assert front.count("${CLAUDE_PLUGIN_ROOT}") == 2 and "~/.claude" not in front
+    # Claude가 저절로 읽는 파일이다. 온점 명령어에만 반응해야 다른 대화에 영향을 주지 않는다
+    (event, groups), = load(plugin / "hooks" / "hooks.json")["hooks"].items()
+    assert event == "UserPromptExpansion"
+    assert [bool(re.search(groups[0]["matcher"], name)) for name in ("onjeom:onjeom", "onjeom", "compact")] == [True, True, False]
 
 
 def test_personal_records_are_never_distributed(plugin):

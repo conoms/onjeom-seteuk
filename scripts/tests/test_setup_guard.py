@@ -93,6 +93,8 @@ def test_only_setup_may_run_before_python_is_there(tmp_path, monkeypatch):
     assert b"deny" in _raw({"tool_name": "Read", "tool_input": {"file_path": f"{folder}\\setup.cmd"}}, env)
     # 모든 대화에서 도는 앱에서는 온점과 상관없는 작업을 막지 않는다
     assert _raw(shell("dir"), env, "always").strip() == b""
+    # 메시지 검사는 파이썬이 없어도 메시지를 삼키지 않는다
+    assert _raw({"hook_event_name": "UserPromptSubmit", "prompt": "안녕"}, env, "prompt").strip() == b""
 
 
 def test_launcher_is_lf_and_matches_skill_frontmatter():

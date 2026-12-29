@@ -21,11 +21,18 @@ from pathlib import Path
 # 다른 학번 체계 학교에서 점수·메모 수집을 통째로 실패시켰다(엣지 실측).
 STUDENT_ID = re.compile(r"\b\d{4,6}\b")
 # 이메일 — 로마자 실명이 담긴 채 명렬 치환을 통과하는 유일한 실측 경로.
-EMAIL_PATTERN = re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")
+# 뒤쪽 식은 칸이 좁아 주소가 두 줄로 나뉜 경우다. 다음 줄의 글까지 잇지 않게 로마자만 본다.
+EMAIL_PATTERN = re.compile(
+    r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b"
+    r"|\b[A-Za-z0-9._+-]+\s?@\s?[A-Za-z0-9-]+(?:\n[A-Za-z0-9-]+)?(?:\n?\.\n?[A-Za-z0-9-]+)+\b")
 _DASH = r"\-\u2010-\u2015\u2212\uff0d"  # 한글·워드가 자동으로 바꾸는 긴 줄표까지
+_GAP = rf"(?:\s?[.{_DASH}]\s?|\s)?"  # 숫자 묶음 사이. 줄이 바뀐 자리도 잇는다
 PHONE_PATTERN = re.compile(
-    rf"(?<![\d-])(?:(?:\+?82[\s.{_DASH}]?1|01)[016789][\s.{_DASH}]?\d{{3,4}}[\s.{_DASH}]?\d{{4}}"
-    rf"|0(?:2|[3-6]\d|70)[{_DASH}.)]\s?\d{{3,4}}[{_DASH}.]\d{{4}})(?![\d-])")
+    rf"(?<![\d-])(?:(?:\+?82{_GAP}1|01)[016789]{_GAP}\d{{3,4}}{_GAP}\d{{4}}"
+    rf"|0(?:2|[3-6]\d|70)[{_DASH}.)]\s?\d{{3,4}}[{_DASH}.]\s?\d{{4}})(?![\d-])")
+# 앞 여섯 자리가 날짜이고 뒤 일곱 자리가 1~8로 시작하는 수만 본다(외국인등록번호 포함).
+RESIDENT_PATTERN = re.compile(
+    rf"(?<![\d-])\d{{2}}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]){_GAP}[1-8]\d{{6}}(?![\d-])")
 # 패턴 경로(헤더 없음) 전용 — 추측이므로 오탐 방지가 우선이라 형식을 엄격히 본다.
 # {2,4} -> {2,8}: 다문화 성명(예: 응우옌티탄흐엉, 7자)을 놓치지 않기 위해 넓혔다.
 # 패턴 경로는 이미 확인필요=True가 붙으므로 사용자 확인으로 오탐을 보완한다.
@@ -156,6 +163,33 @@ def standalone_name_pattern(name: str) -> re.Pattern:
     return re.compile(rf"(?<![가-힣]){re.escape(name)}({tail})")
 
 
+DOUBLE_SURNAMES = ("남궁", "황보", "제갈", "선우", "독고", "사공", "서문", "동방")
+_AFTER_PERSON = "가|는|를|의|와|과|도|랑|네|만|에게|한테|하고|처럼|보다|까지|부터"
+_CALLED = "학생|씨|님|군|양"
+
+
+def given_name(name: str) -> str:
+    """성을 뺀 이름. 한 글자로 남거나 한글 이름이 아니면 빈 문자열."""
+    name = base_name(name)
+    if not re.fullmatch(r"[가-힣]{3,4}", name):
+        return ""
+    return name[2:] if len(name) == 4 and name.startswith(DOUBLE_SURNAMES) else name[1:]
+
+
+@lru_cache(maxsize=None)
+def _given_name_pattern(given: str) -> re.Pattern:
+    """교사 관찰 기록에서 성을 뺀 이름을 찾는 식. 이름에 붙는 '이'는 버리고 조사만 남긴다.
+
+    흔한 낱말이기도 한 이름은 '수정이가', '지원에게', '하늘 학생'처럼 사람에게만 쓰는
+    말이 이어질 때만 찾는다.
+    """
+    head = rf"(?<![가-힣]){re.escape(given)}"
+    person = rf"(?:이(?=(?:{_AFTER_PERSON})(?![가-힣]))|(?=에게|한테|께)|(?=\s?(?:{_CALLED})(?:{_PARTICLES})?(?![가-힣])))()"
+    if given in WORD_NAMES:
+        return re.compile(head + person)
+    return re.compile(rf"{head}(?:{person}|(?:이(?=[가-힣]))?((?:{_CALLED}|{_PARTICLES}|아|야){{0,2}})(?![가-힣]))")
+
+
 TABLE_SUFFIXES = {".xlsx", ".xlsm", ".csv"}
 
 
@@ -164,10 +198,10 @@ def is_table(path) -> bool:
 
 
 def _sub_patterns(text: str, patterns, replacement: str):
-    """꼬리(그룹 1)를 남기고 치환한다. 반환은 (결과, 치환 건수)."""
+    """꼬리(묶음으로 잡은 부분)를 남기고 치환한다. 반환은 (결과, 치환 건수)."""
     total = 0
     for pattern in patterns:
-        text, count = pattern.subn(lambda m: replacement + m.group(1), text)
+        text, count = pattern.subn(lambda m: replacement + "".join(g or "" for g in m.groups()), text)
         total += count
     return text, total
 
@@ -748,18 +782,23 @@ def replaced_name_count(warnings: list[str]) -> int:
     return total
 
 
-def pseudonymize_text(text: str, roster: dict, mapping: dict, owner_id=None):
+def pseudonymize_text(text: str, roster: dict, mapping: dict, owner_id=None, given_names: bool = False):
     """학번과 명렬 이름을 치환한다. 반환은 (글, 경고 목록)이다. 경고에는 이름이 들어 있으므로 출력하지 않는다.
 
     - 학번: 그 학생의 토큰으로 바꾼다. 토큰이 없는 미제출 학생의 학번은 [학번]으로 가린다.
     - 이름: 글쓴이(owner_id)의 이름만 자기 토큰으로 바꾸고, 다른 이름은 모두 '급우'로
       바꾼다. 동명이인이 있어 이름만으로는 누구의 토큰인지 정할 수 없다.
     - 성을 뺀 이름('하윤')은 가리지 않는다. 그것만으로는 누구인지 알기 어렵고, 이름이 같은
-      작가나 작품 속 인물까지 바꿔 답안을 망가뜨린다.
+      작가나 작품 속 인물까지 바꿔 답안을 망가뜨린다. 교사의 관찰 기록에서는 대개 그 반
+      학생이므로 given_names로 부르면 함께 가린다.
     - 한 글자 이름은 흔한 낱말과 겹쳐 바꾸지 않는다. CLI가 count_short_names로 먼저 막는다.
     """
     warnings: list[str] = []
-    out, phone_count = PHONE_PATTERN.subn("[전화번호]", clean_text(text))  # 학번보다 먼저 가려야 번호가 쪼개지지 않는다
+    # 학번보다 먼저 가려야 번호가 쪼개지지 않는다.
+    out, resident_count = RESIDENT_PATTERN.subn("[주민등록번호]", clean_text(text))
+    if resident_count:
+        warnings.append(f"본문에서 주민등록번호 {resident_count}건을 가림")
+    out, phone_count = PHONE_PATTERN.subn("[전화번호]", out)
     if phone_count:
         warnings.append(f"본문에서 전화번호 {phone_count}건을 가림")
     owner_id = str(owner_id) if owner_id is not None else None
@@ -788,6 +827,16 @@ def pseudonymize_text(text: str, roster: dict, mapping: dict, owner_id=None):
         if count:
             warnings.append(f"본문에서 급우 이름 '{name}'을 급우로 치환함(학번 {sid}, {count}회)" if tokens.get(sid)
                             else f"본문에서 미제출자 이름 '{name}'을 급우로 치환함({count}회)")
+
+    if given_names:  # 모두 성과 이름을 먼저 바꾼 뒤에 본다
+        for student in students:
+            sid, given = str(student.get("학번", "")), given_name(student.get("이름", ""))
+            if not given:
+                continue
+            own = tokens.get(sid) if sid == owner_id else None
+            out, count = _sub_patterns(out, [_given_name_pattern(given)], own or "급우")
+            if count and not own:
+                warnings.append(f"본문에서 성을 뺀 이름 '{given}'을 급우로 치환함({count}회)")
 
     # 구글폼 응답 등에 로마자 실명이 담긴 이메일이 따라온다.
     out, mail_count = EMAIL_PATTERN.subn("[메일]", out)
@@ -824,7 +873,7 @@ def reidentify(value, mapping: dict):
 def scan_leak(text: str, roster: dict, scope: str = "구조"):
     """AI에 보내는 글에서 식별정보를 찾는다.
 
-    학번, 이메일, 전화번호는 어디서든 FAIL이다. 이름은 구조 필드에서만 FAIL이고 본문에서는
+    학번, 이메일, 전화번호, 주민등록번호는 어디서든 FAIL이다. 이름은 구조 필드에서만 FAIL이고 본문에서는
     WARN이다. 흔한 낱말과 같은 이름이 있어 본문을 이름만으로 막을 수 없다.
     """
     text = clean_text(text)
@@ -840,6 +889,8 @@ def scan_leak(text: str, roster: dict, scope: str = "구조"):
         issues.append(("FAIL", "EMAIL_LEAK", f"이메일 주소 노출({scope})"))
     if PHONE_PATTERN.search(text):
         issues.append(("FAIL", "PHONE_LEAK", f"전화번호 노출({scope})"))
+    if RESIDENT_PATTERN.search(text):
+        issues.append(("FAIL", "RESIDENT_LEAK", f"주민등록번호 노출({scope})"))
     return issues
 
 
@@ -1166,7 +1217,7 @@ def _xlsx_is_empty(path) -> bool:
     return not any(any(c.strip() for c in row) for _, rows in _sheets_from_xlsx(path) for row in rows)
 
 
-def _mask_pairs(pairs, roster: dict, mapping: dict, field: str) -> tuple[list[dict], int, int]:
+def _mask_pairs(pairs, roster: dict, mapping: dict, field: str, given_names: bool = False) -> tuple[list[dict], int, int]:
     """(학번, 글)을 토큰 항목으로 바꾼다. 반환은 (항목, 토큰이 없어 뺀 수, 이름 치환 경고 수)."""
     items, excluded, warned = [], 0, 0
     for sid, text in pairs:
@@ -1174,7 +1225,7 @@ def _mask_pairs(pairs, roster: dict, mapping: dict, field: str) -> tuple[list[di
         if token is None:
             excluded += 1
             continue
-        masked, warnings = pseudonymize_text(text, roster, mapping, owner_id=str(sid))
+        masked, warnings = pseudonymize_text(text, roster, mapping, owner_id=str(sid), given_names=given_names)
         warned += len(warnings)
         items.append({"토큰": token, field: masked})
     return items, excluded, warned
@@ -1613,7 +1664,7 @@ def _cmd_memo(args) -> int:
         )
         return 1
 
-    out_items, excluded, total_warnings = _mask_pairs(pairs, roster, mapping, "메모")
+    out_items, excluded, total_warnings = _mask_pairs(pairs, roster, mapping, "메모", given_names=True)
     leak_count = id_leak_count((item["메모"] for item in out_items), roster)
     if leak_count > 0:
         print(f"관찰 메모 중단: 학번 유출 {leak_count}건이 발견되어 저장하지 않았습니다.")
@@ -2072,7 +2123,7 @@ def _has_identifier(text: str, roster: dict) -> bool:
 
     names = [str(s.get("이름") or "") for s in roster.get("students", [])]
     return bool(scan_token_residue(text) or scan_id_in_narrative(text, roster)
-                or EMAIL_PATTERN.search(text) or PHONE_PATTERN.search(text)
+                or EMAIL_PATTERN.search(text) or PHONE_PATTERN.search(text) or RESIDENT_PATTERN.search(text)
                 or any(level == "FAIL" for level, _code, _message in name_issues(text, names)))
 
 

@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[1]
 NAME = "onjeom"  # 플러그인과 명령어 이름. 저장소 이름은 onjeom-seteuk이다
 REPO_URL = "https://github.com/ghga20-ui/onjeom-seteuk"
 SITE = "https://ghga20-ui.github.io/onjeom-seteuk/"
-FILES = ("SKILL.md", "AGENTS.md", "LICENSE", "pyproject.toml", "requirements.txt")
+FILES = ("SKILL.md", "AGENTS.md", "LICENSE", "THIRD_PARTY_LICENSES.md", "pyproject.toml", "requirements.txt")
 FOLDERS = ("scripts", "tools", "references", "wiki", "examples", "agents")
 RECORDS = ("성장", "활동이력")
 SKIP = {"tests", "__pycache__", "build_plugin.py"}
@@ -33,8 +33,8 @@ README = f"""# 온점
 이 가지는 Claude, ChatGPT(Codex), Antigravity가 내려받는 플러그인입니다. `scripts/build_plugin.py`가 만들므로 직접 고치지 않습니다.
 설치 방법과 사용법은 [온점 저장소]({REPO_URL})와 [소개 페이지]({SITE})에 있습니다.
 """
-IN_REPO = '"~/.claude/skills/seteuk-harness/scripts/pii_guard.cmd"'
-IN_PLUGIN = f"""'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{NAME}/scripts/pii_guard.cmd'"""
+IN_REPO = re.compile(r'"~/\.claude/skills/seteuk-harness/scripts/pii_guard\.cmd( prompt)?"')
+IN_PLUGIN = f'"${{CLAUDE_PLUGIN_ROOT}}"/skills/{NAME}/scripts/pii_guard.cmd'
 
 
 def version() -> str:
@@ -52,15 +52,19 @@ def skill() -> dict[str, bytes]:
             if parts[0] == "wiki" and set(parts) & set(RECORDS) and not path.name.startswith("_"):
                 continue
             out["/".join(parts)] = path.read_bytes()
-    text = out["SKILL.md"].decode("utf-8")
-    if text.count(IN_REPO) != 1:
+    text, count = IN_REPO.subn(lambda m: f"'{IN_PLUGIN}{m.group(1) or ''}'", out["SKILL.md"].decode("utf-8"))
+    if count != 2:
         raise SystemExit("SKILL.md에서 훅 경로를 찾지 못했습니다.")
-    out["SKILL.md"] = text.replace(IN_REPO, IN_PLUGIN).encode("utf-8")
+    out["SKILL.md"] = text.encode("utf-8")
     return out
 
 
 def settings() -> dict[str, dict]:
-    """앱마다 읽는 설정 파일. Claude의 훅은 SKILL.md에 있어 온점을 부른 대화에서만 켜진다."""
+    """앱마다 읽는 설정 파일. Claude의 훅은 SKILL.md에 있어 온점을 부른 대화에서만 켜진다.
+
+    다만 온점을 부르는 첫 메시지는 SKILL.md의 훅이 켜지기 전에 전송된다. 그 메시지에 @로 붙인 파일은
+    hooks/hooks.json의 훅이 본다. 온점 명령어에만 반응하므로 다른 대화에는 영향이 없다.
+    """
     about = {"name": NAME, "version": version(), "description": ABOUT, "author": {"name": "ghga20-ui"},
              "homepage": SITE, "repository": REPO_URL, "license": "MIT"}
 
@@ -73,6 +77,9 @@ def settings() -> dict[str, dict]:
             **about, "skills": "./skills/", "hooks": "./hooks/codex.json",
             "interface": {"displayName": "온점", "shortDescription": "서·논술형 평가 기반 세특", "longDescription": ABOUT,
                           "developerName": "ghga20-ui", "category": "Productivity", "websiteURL": SITE}},
+        "hooks/hooks.json": {"hooks": {"UserPromptExpansion": [{
+            "matcher": f"^({NAME}:)?{NAME}$",
+            "hooks": [{"type": "command", "command": f"{IN_PLUGIN} prompt", "timeout": 20}]}]}},
         # Windows의 Codex는 훅을 cmd나 PowerShell로 실행한다. 두 곳에서 모두 통하는 모양으로 적는다.
         "hooks/codex.json": {"hooks": {"PreToolUse": [group(
             "codex", command=f'sh "${{PLUGIN_ROOT}}/skills/{NAME}/scripts/pii_guard.cmd" always',
