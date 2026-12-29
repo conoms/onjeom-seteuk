@@ -69,6 +69,7 @@ https://ghga20-ui.github.io/onjeom-seteuk/install.md 를 읽고 온점을 설치
 ~~~
 
 - Claude 앱은 `Code` 탭(유료 요금제), ChatGPT 앱은 왼쪽 메뉴의 `Codex`에서 사용합니다. 웹사이트와 휴대전화 대화창에서는 사용할 수 없습니다.
+- 학생 자료를 다루기 전에 앱의 AI 학습 설정을 끕니다. 설정 위치는 [AI 학습 설정 끄기](#ai-학습-설정-끄기)에 있습니다.
 - 플러그인에는 작업 순서를 적은 스킬과 개인정보 차단 훅이 포함됩니다.
 - 처음 실행할 때 사용자 폴더의 `.seteuk-harness`에 전용 파이썬(약 15MB)을 내려받습니다. 기존 파이썬은 변경하지 않습니다.
 - Windows에서 개발하고 사용합니다. macOS에서도 설치되도록 만들었지만 실제 macOS 컴퓨터에서 작업 전체를 확인하지는 않았습니다.
@@ -185,6 +186,20 @@ https://ghga20-ui.github.io/onjeom-seteuk/install.md 를 읽고 온점을 설치
 - 가족사, 건강, 특이한 사건처럼 내용만으로 누구인지 짐작할 수 있는 서술은 그대로 남습니다.
 
 사용하기 전에 학교와 교육청의 개인정보 처리 및 생성형 AI 활용 기준을 확인하세요. 활동이 끝나면 "중간 파일 파기해 줘"라고 요청해 목록을 확인한 뒤 삭제합니다.
+
+### AI 학습 설정 끄기
+
+개인 요금제는 앱 설정에 따라 대화 내용이 AI 모델 개선에 쓰일 수 있습니다. 이름을 가명으로 바꾸어도 학생이 쓴 글의 내용은 전달됩니다. 온점을 쓰기 전에 아래 설정을 끄세요.
+
+| 앱 | 끄는 설정 |
+|---|---|
+| [Claude](https://privacy.claude.com/en/articles/12109829) | `Settings > Privacy > Help Improve our AI models` |
+| [ChatGPT(Codex)](https://help.openai.com/en/articles/7730893-data-controls-faq) | `Settings > Data controls > Improve the model for everyone` |
+| [Antigravity](https://antigravity.google/docs/settings) | `Settings > Account > Enable Telemetry` |
+
+- 설정을 꺼도 답안 내용은 답변 생성을 위해 AI 회사로 전송되며, 회사 정책에 따라 일정 기간 보관될 수 있습니다.
+- ChatGPT에서는 설정을 꺼도 답변에 좋아요나 싫어요를 누르면 해당 대화가 학습에 쓰일 수 있습니다.
+- 학교나 기관에서 제공한 계정은 요금제에 따라 설정이 다르므로 관리자에게 확인하세요.
 
 ### 개인정보 차단 훅
 

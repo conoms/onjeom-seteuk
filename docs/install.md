@@ -84,13 +84,14 @@ curl -fsSL https://codeload.github.com/ghga20-ui/onjeom-seteuk/tar.gz/refs/heads
 
 지금 쓰는 앱의 항목만 알려 준다.
 
-| 앱 | 설치한 뒤 할 일 | 명령어 |
-|---|---|---|
-| Claude | 새 대화 시작 | `/onjeom` |
-| ChatGPT(Codex) | 앱을 다시 시작하고 `설정 > Hooks`나 입력창 위의 `Review hooks`에서 온점의 훅 승인. 터미널에서는 `/hooks` | `$onjeom` |
-| Antigravity | 새 대화 시작. 보이지 않으면 앱을 다시 시작 | `/onjeom` |
+| 앱 | 설치한 뒤 할 일 | 명령어 | 끌 AI 학습 설정 |
+|---|---|---|---|
+| Claude | 새 대화 시작 | `/onjeom` | `Settings > Privacy > Help Improve our AI models` |
+| ChatGPT(Codex) | 앱을 다시 시작하고 `설정 > Hooks`나 입력창 위의 `Review hooks`에서 온점의 훅 승인. 터미널에서는 `/hooks` | `$onjeom` | `Settings > Data controls > Improve the model for everyone` |
+| Antigravity | 새 대화 시작. 보이지 않으면 앱을 다시 시작 | `/onjeom` | `Settings > Account > Enable Telemetry` |
 
 - 채점을 마친 활동 폴더를 열고 새 대화에 명령어를 입력하면 시작된다. 명령어 없이 세특을 써 달라고만 하면 온점이 실행되지 않는다. 처음에는 명령어 뒤에 `연습용 자료로 세특 작성`을 붙여 보기를 권한다.
+- 학생 자료를 다루기 전에 앱의 AI 학습 설정을 끄도록 안내한다. 이름을 가명으로 바꾸어도 학생이 쓴 글의 내용은 전달된다. 설정은 사용자가 직접 바꾸도록 하며, 대신 바꾸지 않는다.
 - ChatGPT(Codex)의 훅은 명단과 채점표 원본을 AI가 열지 못하게 막는 장치이고, 승인은 사용자가 직접 해야 한다. 대신 승인하거나 승인을 건너뛰는 설정을 쓰지 않는다.
 - 실패하면 출력에 나온 까닭을 쉬운 말로 옮기고 멈춘다. 다른 방법으로 우회해 설치하지 않는다. 학교 통신망이 막은 경우 다른 인터넷(휴대전화 연결 등)에서 다시 설치하도록 안내한다.
 - 설치한 대화에서 바로 세특 작업을 시작하지 않는다.
