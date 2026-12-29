@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 """입력 정규화 폴백 추출기 — 외부 MCP 없이 학생 원본에서 텍스트를 뽑는다.
 
-지원: hwpx·docx(zip+xml, 표준 라이브러리), xlsx(openpyxl), 확장자 위장 HTML, 일반 텍스트.
+지원: hwpx·docx(zip+xml, 표준 라이브러리), hwp 5.0(read_hwp), xlsx(openpyxl), 확장자 위장 HTML, 일반 텍스트.
 지원 밖 포맷은 SKILL.md의 절차를 따른다: 이미지·스캔 pdf는 serve-mask로 이름과 학번을
-가린 사본만 옮겨 적고, hwp 바이너리는 한글에서 hwpx나 pdf로 다시 저장하도록 안내한다.
+가린 사본만 옮겨 적고, 잠긴 hwp와 구형 doc·xls는 새 형식으로 다시 저장하도록 안내한다.
 """
 from __future__ import annotations
 
@@ -15,10 +15,12 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+import read_hwp
 from pseudonymize import _read_text
 
 GUIDANCE = {
-    "hwp-or-ole": "hwp 바이너리(또는 구형 xls) 파일입니다. 한글이나 엑셀에서 hwpx, xlsx, pdf 형식으로 다시 저장해 주세요.",
+    "old-office": "구형 파일(doc, xls, 한글 97 이전 hwp)입니다. docx, xlsx, hwpx 형식으로 다시 저장해 주세요.",
+    "hwp-locked": "암호가 걸렸거나 배포용으로 잠근 한글 문서입니다. 잠금을 풀어 다시 저장해 주세요.",
     "image": "이미지 파일입니다. serve-mask로 이름과 학번을 가린 뒤 사본만 전사하세요.",
     "pdf": "pdf 파일입니다. 준비실에서 답안으로 연결하세요. 스캔한 답안은 serve-mask로 가린 사본만 전사합니다.",
     "zip": "알 수 없는 zip 계열 파일입니다. 원본 형식을 확인해 주세요.",
@@ -44,8 +46,10 @@ def sniff_format(path) -> str:
         if any(n.startswith("word/") for n in names):
             return "docx"
         return "zip"
-    if head[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
-        return "hwp-or-ole"
+    if head[:8] == read_hwp.OLE_MAGIC:
+        return "hwp" if read_hwp.is_hwp(Path(path).read_bytes()) else "old-office"
+    if head.startswith(read_hwp.HWP_SIGNATURE):  # 한글 97 이전 형식
+        return "old-office"
     if head[:5] == b"%PDF-":
         return "pdf"
     if head[:4] == b"\x89PNG" or head[:3] == b"\xff\xd8\xff":
@@ -162,6 +166,11 @@ def extract(path):
     fmt = sniff_format(path)
     if fmt == "hwpx":
         return fmt, _extract_hwpx(path)
+    if fmt == "hwp":
+        try:
+            return fmt, read_hwp.read_hwp(Path(path).read_bytes())
+        except read_hwp.LockedError as error:
+            raise UnsupportedFormatError("hwp-locked") from error
     if fmt == "html":
         return fmt, _extract_html(path)
     if fmt == "xlsx":

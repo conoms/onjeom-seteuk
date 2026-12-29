@@ -9,6 +9,8 @@ Claude Code·Codex와 Antigravity의 PreToolUse stdin JSON 형식을 자동 판�
 파일 차단은 세특 폴더('세특 결과'가 있는 활동 폴더와 그 안쪽)에서만 적용한다.
 다른 폴더의 파일은 이름이 같아도 막지 않는다.
 
+Claude에서는 메시지에 @로 붙인 파일도 본다(UserPromptSubmit, UserPromptExpansion).
+
 SKILL.md에 적힌 훅은 --skill을 붙여 부른다. 이때는 스킬을 부른 대화에서만 실행되므로,
 준비 명령이 활동 폴더에 표시를 남기기 전에도 그 대화의 작업 폴더를 활동 폴더로 본다.
 """
@@ -926,6 +928,30 @@ def _check_mcp_args(value, cwd: Path) -> str | None:
     return check_file_read(str(path)) if re.search(r"\.\w{2,5}$", value) else None
 
 
+MENTION_RE = re.compile(r'(?<![\w.@])@(?:"([^"\n]+)"|(\S+))')
+MENTION_REASON = (
+    "개인정보 보호 차단: @로 첨부한 파일은 이름을 가리지 않은 채 AI에 전송됩니다. "
+    "@로 첨부한 부분을 지우고 다시 보내세요. 답안과 채점표는 준비 화면에서 연결합니다."
+)
+
+
+def check_prompt(prompt: str, cwd: Path) -> str | None:
+    """Claude에서 메시지에 @로 붙인 파일과 폴더를 본다.
+
+    내용이 도구를 거치지 않고 메시지에 들어가므로 PreToolUse 훅이 실행되지 않는다.
+    """
+    for match in MENTION_RE.finditer(_nfc(prompt)):
+        written = re.sub(r"#L?\d+(?:-L?\d+)?$", "", match.group(1) or match.group(2))
+        for word in dict.fromkeys((written, written.rstrip(".,;:!?)]}'\""))):
+            try:
+                path = _shell_path(word, cwd)
+                if (path.is_dir() and _listing_reason(path)) or (path.is_file() and check_file_read(str(path))):
+                    return MENTION_REASON
+            except (OSError, ValueError, RuntimeError):
+                continue
+    return None
+
+
 def _first(args: dict, *keys: str) -> str:
     return next((str(args[k]) for k in keys if args.get(k)), "")
 
@@ -1031,15 +1057,21 @@ def main() -> int:
         payload = {}
 
     is_antigravity = "toolCall" in payload
+    on_prompt = payload.get("hook_event_name") in ("UserPromptSubmit", "UserPromptExpansion")
     try:
         if "--skill" in sys.argv[1:]:
             global SESSION_ROOT
             SESSION_ROOT = _session_root(str(payload.get("cwd") or ""))
-        reason = evaluate(payload) if payload else _fallback_reason(raw)
+        if on_prompt:
+            reason = check_prompt(str(payload.get("prompt") or ""), Path(_nfc(str(payload.get("cwd") or os.getcwd()))))
+        else:
+            reason = evaluate(payload) if payload else _fallback_reason(raw)
     except Exception:  # noqa: BLE001 — 가드의 오류가 조용한 허용이 되지 않게 한다
-        reason = _fallback_reason(raw)
+        reason = (MENTION_REASON if "@" in str(payload.get("prompt")) else None) if on_prompt else _fallback_reason(raw)
     if reason:
-        if is_antigravity:
+        if on_prompt:
+            out = {"decision": "block", "reason": reason}
+        elif is_antigravity:
             out = {"decision": "deny", "reason": reason}
         else:
             out = {

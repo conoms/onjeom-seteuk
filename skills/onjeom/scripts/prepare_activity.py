@@ -1788,7 +1788,7 @@ def tokenize_memo_from_manifest(activity_dir, column: str | None = None, include
         if not token:
             excluded += sid not in listed
             continue
-        masked, warned = pseudonymize.pseudonymize_text(memo, roster, mapping, owner_id=sid)
+        masked, warned = pseudonymize.pseudonymize_text(memo, roster, mapping, owner_id=sid, given_names=True)
         replaced_names += pseudonymize.replaced_name_count(warned)
         if masked not in merged[token]:
             merged[token].append(masked)

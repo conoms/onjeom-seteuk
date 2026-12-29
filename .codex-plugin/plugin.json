@@ -1,6 +1,6 @@
 {
   "name": "onjeom",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "서·논술형 답안과 교사의 채점 결과로 근거가 표시된 세특 초안을 만듭니다.",
   "author": {
     "name": "ghga20-ui"

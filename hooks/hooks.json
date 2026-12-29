@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "UserPromptExpansion": [
+      {
+        "matcher": "^(onjeom:)?onjeom$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/skills/onjeom/scripts/pii_guard.cmd prompt",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}
